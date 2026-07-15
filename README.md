@@ -1,5 +1,12 @@
 # 遥控器中心 Remote Bridge Hub
 
+> [!IMPORTANT]
+> ### 2655智充 · AI 会员自助充值中心
+>
+> ChatGPT Plus / Pro、Grok 等 AI 会员自助充值，在线下单，自动发货。
+>
+> **[立即访问 2655AI.com →](https://2655ai.com)**
+
 一个仓库，三套可独立安装的 Windows 硬件桥接程序。源码共享底层能力，发行时互不捆绑。
 
 ## 三套独立程序
