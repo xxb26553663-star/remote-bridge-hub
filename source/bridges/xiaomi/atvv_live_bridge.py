@@ -15,22 +15,27 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
 import sys
 import threading
 import time
+import uuid
 
 from winrt.windows.devices.bluetooth import BluetoothCacheMode, BluetoothLEDevice
 from winrt.windows.devices.bluetooth.genericattributeprofile import (
     GattClientCharacteristicConfigurationDescriptorValue as CccdValue,
+    GattDeviceService,
     GattWriteOption,
 )
+from winrt.windows.devices.enumeration import DeviceInformation
 from winrt.windows.storage.streams import DataReader
 
 from .atvv_record import (
     GET_CAPS_V10,
+    VOICE_SERVICE_UUID,
     VOICE_AUDIO_UUID,
     VOICE_CONTROL_UUID,
     VOICE_TX_UUID,
@@ -46,10 +51,16 @@ from .xiaomi_config import (
     CONFIG_PATH,
     KEYS_CONFIG_PATH,
     DEFAULT_ADDRESS,
-    bluetooth_device_token,
+    DEFAULT_VOICE_HOTKEY,
+    HOTKEY_VK,
+    apply_remote_identity,
+    device_token_from_address,
     load_config,
     load_keys_config,
-    normalize_bluetooth_address,
+    resolve_hotkey_virtual_keys,
+    save_config,
+    save_keys_config,
+    voice_hotkey_from_configs,
 )
 from .hid_report_tap import XiaomiHidReportTap
 from bridges.audio_client import PCM_PORT, ROUTER_HOST
@@ -63,6 +74,120 @@ HID_REPORT_UUID = "00002a4d-0000-1000-8000-00805f9b34fb"
 HID_REPORT_REFERENCE_UUID = "00002908-0000-1000-8000-00805f9b34fb"
 HID_CONTROL_POINT_UUID = "00002a4c-0000-1000-8000-00805f9b34fb"
 HID_PROTOCOL_MODE_UUID = "00002a4e-0000-1000-8000-00805f9b34fb"
+XIAOMI_2_PRO_HARDWARE_TOKEN = "dev_vid&012717_pid&32b8"
+XIAOMI_2_PRO_NAMES = frozenset({"mi rc", "xiaomi bluetooth remote 2 pro"})
+INTERFACE_ADDRESS_RE = re.compile(
+    r"[_-]([0-9a-f]{12})(?:[#\\]|$)", re.IGNORECASE
+)
+
+
+def xiaomi_candidate_from_interface(name: str, interface_id: str) -> dict | None:
+    folded_id = str(interface_id).casefold()
+    folded_name = str(name).strip().casefold()
+    if (
+        XIAOMI_2_PRO_HARDWARE_TOKEN not in folded_id
+        and folded_name not in XIAOMI_2_PRO_NAMES
+    ):
+        return None
+    match = INTERFACE_ADDRESS_RE.search(folded_id)
+    if match is None:
+        return None
+    token = match.group(1).casefold()
+    address = ":".join(token[index : index + 2] for index in range(0, 12, 2)).upper()
+    return {
+        "name": str(name).strip() or "MI RC",
+        "address": address,
+        "device_token": token,
+        "interface_id": str(interface_id),
+        "hardware_match": XIAOMI_2_PRO_HARDWARE_TOKEN in folded_id,
+    }
+
+
+async def discover_xiaomi_2_pro_candidates() -> list[dict]:
+    selector = GattDeviceService.get_device_selector_from_uuid(
+        uuid.UUID(VOICE_SERVICE_UUID)
+    )
+    interfaces = await DeviceInformation.find_all_async_aqs_filter(selector)
+    by_token: dict[str, dict] = {}
+    for interface in interfaces:
+        candidate = xiaomi_candidate_from_interface(interface.name, interface.id)
+        if candidate is None:
+            continue
+        existing = by_token.get(candidate["device_token"])
+        if existing is None or (
+            candidate["hardware_match"] and not existing["hardware_match"]
+        ):
+            by_token[candidate["device_token"]] = candidate
+    return sorted(
+        by_token.values(),
+        key=lambda item: (not item["hardware_match"], item["device_token"]),
+    )
+
+
+def choose_xiaomi_2_pro_candidate(
+    candidates: list[dict], configured_address: str
+) -> dict | None:
+    try:
+        configured_token = device_token_from_address(configured_address)
+    except ValueError:
+        configured_token = ""
+    for candidate in candidates:
+        if candidate["device_token"] == configured_token:
+            return candidate
+    if len(candidates) == 1:
+        return candidates[0]
+    hardware_matches = [item for item in candidates if item["hardware_match"]]
+    if len(hardware_matches) == 1:
+        return hardware_matches[0]
+    return None
+
+
+def discover_and_apply_xiaomi_identity(
+    config: dict,
+    keys_config: dict,
+    config_path: Path,
+    keys_config_path: Path = KEYS_CONFIG_PATH,
+    explicit_address: str = "",
+) -> str:
+    if explicit_address:
+        address = apply_remote_identity(config, keys_config, explicit_address)
+        save_config(config, config_path)
+        save_keys_config(keys_config, keys_config_path)
+        print(f"XIAOMI DEVICE explicit address={address}", flush=True)
+        return address
+
+    try:
+        candidates = asyncio.run(discover_xiaomi_2_pro_candidates())
+    except Exception as exc:
+        print(
+            f"XIAOMI DEVICE discovery warning {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        candidates = []
+    candidate = choose_xiaomi_2_pro_candidate(
+        candidates, str(config.get("address", ""))
+    )
+    if candidate is None:
+        configured = str(config.get("address", "")).strip()
+        if len(candidates) > 1:
+            print(
+                f"XIAOMI DEVICE multiple candidates={len(candidates)}; "
+                "请仅保留当前使用的 2 Pro 配对后重启",
+                flush=True,
+            )
+        else:
+            print("XIAOMI DEVICE not found; 请先在 Windows 中配对 MI RC", flush=True)
+        return configured
+
+    address = apply_remote_identity(config, keys_config, candidate["address"])
+    save_config(config, config_path)
+    save_keys_config(keys_config, keys_config_path)
+    print(
+        f"XIAOMI DEVICE AUTO name={candidate['name']} address={address} "
+        f"filter={candidate['device_token']}",
+        flush=True,
+    )
+    return address
 
 
 def configure_pythonw_logging() -> None:
@@ -172,6 +297,7 @@ class XiaomiSpecialKeyHook:
     VK_LWIN = 0x5B
     VK_APPS = 0x5D
     VK_SLEEP = 0x5F
+    VK_F5 = 0x74
     VK_F10 = 0x79
     VK_VOLUME_MUTE = 0xAD
     VK_VOLUME_DOWN = 0xAE
@@ -205,8 +331,8 @@ class XiaomiSpecialKeyHook:
         self,
         action_gate: XiaomiTvActionGate,
         enabled: bool = True,
-        back_repeat_delay: float = 0.45,
-        back_repeat_interval: float = 0.10,
+        back_repeat_delay: float = 0.28,
+        back_repeat_interval: float = 0.04,
         volume_repeat_delay: float = 0.40,
         volume_repeat_interval: float = 0.12,
         button_bindings: dict | None = None,
@@ -233,8 +359,13 @@ class XiaomiSpecialKeyHook:
         self.direct_signal_lock = threading.Lock()
         self.direct_signal_times: dict[str, float] = {}
         self.direct_signal_events = {
-            name: threading.Event() for name in self.DIRECT_USAGES
+            name: threading.Event() for name in (*self.DIRECT_USAGES, "mic")
         }
+        # Some Xiaomi 2 Pro firmware exposes the physical microphone button
+        # to Windows as F5 in addition to starting the ATVV voice session.
+        # Remember a correlated key-down so its eventual key-up and repeats
+        # are swallowed too, without ever intercepting an ordinary F5 key.
+        self.voice_f5_down_suppressed = False
         self.proc_type = ctypes.WINFUNCTYPE(
             ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
         )
@@ -290,7 +421,7 @@ class XiaomiSpecialKeyHook:
         with self._bridge_core_lock:
             if self._bridge_core is not None:
                 return self._bridge_core
-            from bridges.t1 import bridge_core
+            from bridges import raw_input_bridge as bridge_core
 
             self._bridge_core = bridge_core
             return bridge_core
@@ -318,6 +449,10 @@ class XiaomiSpecialKeyHook:
                         flush=True,
                     )
                     return False
+            print(
+                f"XIAOMI MAPPING DONE key={name} action={action_type}",
+                flush=True,
+            )
             return True
         except Exception as exc:
             print(
@@ -425,6 +560,29 @@ class XiaomiSpecialKeyHook:
             self.direct_signal_times[name] = time.monotonic()
         event.set()
 
+    def mark_voice_signal(self) -> None:
+        """Correlate the firmware's stray F5 with a real ATVV mic request."""
+
+        self._mark_direct_signal("mic")
+
+    def _should_suppress_voice_f5(self, wparam: int) -> bool:
+        is_down = wparam in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN)
+        is_up = wparam in (self.WM_KEYUP, self.WM_SYSKEYUP)
+        if not is_down and not is_up:
+            return False
+        if is_up:
+            matched = self.voice_f5_down_suppressed
+            self.voice_f5_down_suppressed = False
+            return matched
+        if self.voice_f5_down_suppressed:
+            return True
+        if not self.action_gate.is_ready():
+            return False
+        matched = self._wait_for_direct_signal("mic", timeout=0.08)
+        if matched:
+            self.voice_f5_down_suppressed = True
+        return matched
+
     def _direct_name_active(self, name: str) -> bool:
         usage = self.DIRECT_USAGES.get(name)
         if usage is None:
@@ -510,12 +668,26 @@ class XiaomiSpecialKeyHook:
             self.direct_active_usages.clear()
             self.back_repeat_generation += 1
             self.volume_repeat_generation += 1
+        self.voice_f5_down_suppressed = False
+        with self.direct_signal_lock:
+            self.direct_signal_times.pop("mic", None)
+        self.direct_signal_events["mic"].clear()
 
     def _callback(self, code: int, wparam: int, lparam: int) -> int:
         if code != self.HC_ACTION:
             return self._call_next(code, wparam, lparam)
         info = ctypes.cast(lparam, ctypes.POINTER(KbdLlHookStruct)).contents
         if info.flags & self.LLKHF_INJECTED or info.extra_info == self.EXTRA_INFO:
+            return self._call_next(code, wparam, lparam)
+
+        if info.vk_code == self.VK_F5:
+            if self._should_suppress_voice_f5(wparam):
+                if wparam in (self.WM_KEYDOWN, self.WM_SYSKEYDOWN):
+                    print(
+                        "XIAOMI SPECIAL KEY mic firmware_f5_suppressed",
+                        flush=True,
+                    )
+                return 1
             return self._call_next(code, wparam, lparam)
 
         key_name = None
@@ -776,7 +948,7 @@ class XiaomiGattHidSession:
 
 
 def start_raw_mapping_thread(
-    enabled: bool, action_guard: XiaomiTvActionGate, address: str
+    enabled: bool, action_guard: XiaomiTvActionGate
 ) -> threading.Thread | None:
     """Run device-filtered Raw Input mapping in this process.
 
@@ -787,20 +959,29 @@ def start_raw_mapping_thread(
     if not enabled:
         print("XIAOMI KEY MAPPING disabled", flush=True)
         return None
-    device_token = bluetooth_device_token(address)
-    load_keys_config(KEYS_CONFIG_PATH, address=address)
-
+    mapping_config = load_keys_config(KEYS_CONFIG_PATH)
+    device_filter = ",".join(mapping_config.get("device_match", [])) or "none"
     def run_mapping() -> None:
         try:
-            from bridges.t1 import bridge_core
+            from bridges import raw_input_bridge as bridge_core
 
             print(
                 f"XIAOMI KEY MAPPING READY config={KEYS_CONFIG_PATH} "
-                f"device_filter={device_token} keyboard_isolated=true",
+                f"device_filter={device_filter} keyboard_isolated=true",
                 flush=True,
             )
             bridge_core.main(
-                ["--config", str(KEYS_CONFIG_PATH)], action_guard=action_guard
+                [
+                    "--config",
+                    str(KEYS_CONFIG_PATH),
+                    # The standalone T1 worker owns 30682. The embedded Xiaomi
+                    # mapper only needs Raw Input, so bind its unused control
+                    # listener to an ephemeral port instead of disabling the
+                    # whole mapping thread with WSAEADDRINUSE.
+                    "--control-port",
+                    "0",
+                ],
+                action_guard=action_guard,
             )
         except Exception as exc:
             print(f"XIAOMI KEY MAPPING ERROR {type(exc).__name__}: {exc}", flush=True)
@@ -812,6 +993,18 @@ def start_raw_mapping_thread(
     )
     thread.start()
     return thread
+
+
+def should_start_raw_mapping(
+    raw_mapping_enabled: bool,
+    hid_tap_started: bool,
+    hid_tap_fallback_required: bool = False,
+) -> bool:
+    """Use Raw Input whenever the optional Frida HID tap did not start."""
+
+    return not bool(hid_tap_started) and (
+        bool(raw_mapping_enabled) or bool(hid_tap_fallback_required)
+    )
 
 
 def buffer_bytes(buffer) -> bytes:
@@ -830,59 +1023,7 @@ class VoiceShortcut:
     KEYEVENTF_EXTENDEDKEY = 0x0001
     KEYEVENTF_KEYUP = 0x0002
 
-    VK = {
-        "backspace": 0x08,
-        "tab": 0x09,
-        "enter": 0x0D,
-        "shift": 0x10,
-        "ctrl": 0x11,
-        "alt": 0x12,
-        "leftshift": 0xA0,
-        "rightshift": 0xA1,
-        "leftctrl": 0xA2,
-        "rightctrl": 0xA3,
-        "leftalt": 0xA4,
-        "rightalt": 0xA5,
-        "pause": 0x13,
-        "capslock": 0x14,
-        "esc": 0x1B,
-        "space": 0x20,
-        "pageup": 0x21,
-        "pagedown": 0x22,
-        "end": 0x23,
-        "home": 0x24,
-        "left": 0x25,
-        "up": 0x26,
-        "right": 0x27,
-        "down": 0x28,
-        "printscreen": 0x2C,
-        "insert": 0x2D,
-        "delete": 0x2E,
-        "win": 0x5B,
-        "leftwin": 0x5B,
-        "rightwin": 0x5C,
-        "apps": 0x5D,
-        "volume_mute": 0xAD,
-        "volume_down": 0xAE,
-        "volume_up": 0xAF,
-        "media_next": 0xB0,
-        "media_prev": 0xB1,
-        "media_stop": 0xB2,
-        "media_play_pause": 0xB3,
-        "minus": 0xBD,
-        "-": 0xBD,
-        "plus": 0xBB,
-        "=": 0xBB,
-        ";": 0xBA,
-        ",": 0xBC,
-        ".": 0xBE,
-        "/": 0xBF,
-        "`": 0xC0,
-        "[": 0xDB,
-        "\\": 0xDC,
-        "]": 0xDD,
-        "'": 0xDE,
-    }
+    VK = HOTKEY_VK
     EXTENDED_VKS = {
         0x21,
         0x22,
@@ -926,37 +1067,7 @@ class VoiceShortcut:
 
     @classmethod
     def _parse_hotkey(cls, value: str) -> list[int]:
-        aliases = {
-            "control": "ctrl",
-            "left alt": "leftalt",
-            "right alt": "rightalt",
-            "return": "enter",
-            "escape": "esc",
-        }
-        result = []
-        for raw in value.replace("＋", "+").split("+"):
-            name = aliases.get(raw.strip().lower(), raw.strip().lower())
-            if not name:
-                continue
-            if name.startswith("vk_"):
-                try:
-                    vk = int(name[3:], 16)
-                except ValueError:
-                    vk = None
-            elif name.startswith("f") and name[1:].isdigit():
-                number = int(name[1:])
-                vk = 0x6F + number if 1 <= number <= 24 else None
-            elif len(name) == 1:
-                vk = cls.VK.get(name, ord(name.upper()) if name.isalnum() else None)
-            else:
-                vk = cls.VK.get(name)
-            if vk is None:
-                raise ValueError(f"unknown PTT hotkey: {raw.strip()}")
-            if vk not in result:
-                result.append(vk)
-        if not result:
-            raise ValueError("PTT hotkey cannot be empty")
-        return result
+        return resolve_hotkey_virtual_keys(value)
 
     def _key(self, virtual_key: int, key_up: bool) -> None:
         scan_code = self.user32.MapVirtualKeyW(virtual_key, 0)
@@ -994,6 +1105,47 @@ class VoiceShortcut:
         print("VOICE SHORTCUT UP submit=true", flush=True)
 
 
+class VoicePcmStats:
+    """Per-press PCM evidence for customer logs."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.frames = 0
+        self.samples = 0
+        self.peak = 0
+        self.sum_squares = 0
+
+    def add(self, samples: list[int]) -> None:
+        if not samples:
+            return
+        self.frames += 1
+        self.samples += len(samples)
+        self.peak = max(self.peak, max(abs(sample) for sample in samples))
+        self.sum_squares += sum(sample * sample for sample in samples)
+
+    def summary(self, sample_rate: int = 16000) -> dict:
+        audio_ms = self.samples * 1000.0 / sample_rate if sample_rate else 0.0
+        rms = (self.sum_squares / self.samples) ** 0.5 if self.samples else 0.0
+        if not self.frames:
+            result = "empty"
+        elif audio_ms < 500.0:
+            result = "too_short"
+        elif self.peak < 33:
+            result = "silent"
+        else:
+            result = "signal"
+        return {
+            "frames": self.frames,
+            "samples": self.samples,
+            "audio_ms": audio_ms,
+            "peak": self.peak,
+            "rms": rms,
+            "result": result,
+        }
+
+
 class UdpPcmOutput:
     """Upsample PCM and feed the hub-owned central audio router."""
 
@@ -1023,6 +1175,12 @@ class UdpPcmOutput:
         self._have_previous = False
         try:
             self.socket.sendto(b"CLEAR", self.peer)
+        except OSError:
+            pass
+
+    def end_session(self) -> None:
+        try:
+            self.socket.sendto(b"END", self.peer)
         except OSError:
             pass
 
@@ -1132,7 +1290,10 @@ async def bridge_once(
         pending_sync: tuple[int, int] | None = None
         streaming = False
         frames_seen = 0
-        started_at = time.monotonic()
+        session_stats = VoicePcmStats()
+        session_sent_start = output.sent_packets
+        session_drop_start = output.dropped_chunks
+        last_mic_off_at: float | None = None
 
         while not stop_event.is_set():
             try:
@@ -1158,10 +1319,13 @@ async def bridge_once(
                     if sample_rate != 16000:
                         raise RuntimeError("this bridge currently requires ATVV 16 kHz audio")
                 elif opcode == 0x08:
+                    special_keys.mark_voice_signal()
                     await write_command(tx, bytes((0x0C, 0x00)), "MIC_OPEN")
                     mic_opened = True
                 elif opcode == 0x04:
+                    special_keys.mark_voice_signal()
                     streaming = True
+                    last_mic_off_at = None
                     session_id = payload[3] if len(payload) >= 4 else None
                     pending.clear()
                     # RC003 restarts its encoder at predictor/index 0 for each
@@ -1171,6 +1335,9 @@ async def bridge_once(
                     decoder.reset(0, 0)
                     pending_sync = None
                     output.clear()
+                    session_stats.reset()
+                    session_sent_start = output.sent_packets
+                    session_drop_start = output.dropped_chunks
                     if voice_trigger_mode == "toggle" and voice_shortcut.enabled:
                         voice_shortcut.tap()
                         print("VOICE TOGGLE START", flush=True)
@@ -1183,13 +1350,21 @@ async def bridge_once(
                     # Let final decoded packets clear the virtual cable before
                     # stopping the active voice-input session.
                     await asyncio.sleep(0.12)
+                    output.end_session()
                     if voice_trigger_mode == "toggle" and voice_shortcut.enabled:
                         voice_shortcut.tap()
                         print("VOICE TOGGLE STOP submit=true", flush=True)
                     else:
                         voice_shortcut.release()
+                    session_result = session_stats.summary(sample_rate)
+                    last_mic_off_at = time.monotonic()
                     print(
-                        f"MIC OFF frames={frames_seen} elapsed={time.monotonic() - started_at:.1f}s",
+                        f"MIC OFF session={session_id} frames={session_result['frames']} "
+                        f"total_frames={frames_seen} audio_ms={session_result['audio_ms']:.0f} "
+                        f"peak={session_result['peak']} rms={session_result['rms']:.1f} "
+                        f"sent={output.sent_packets - session_sent_start} "
+                        f"send_drop={output.dropped_chunks - session_drop_start} "
+                        f"result={session_result['result']}",
                         flush=True,
                     )
                 elif opcode == 0x0A and len(payload) >= 7:
@@ -1209,9 +1384,20 @@ async def bridge_once(
 
             if not streaming:
                 # Some firmwares race AUDIO_START and the first RX callback.
-                # Accept RX after capability negotiation instead of discarding
-                # a real first frame.
+                # Accept a real first frame, but never reopen a just-finished
+                # session with packets that arrived during the drain delay.
+                if (
+                    last_mic_off_at is not None
+                    and time.monotonic() - last_mic_off_at < 0.3
+                ):
+                    continue
                 streaming = True
+                session_id = None
+                session_stats.reset()
+                session_sent_start = output.sent_packets
+                session_drop_start = output.dropped_chunks
+                output.clear()
+                print("MIC ON session=implicit_audio_race", flush=True)
             pending.extend(payload)
             while len(pending) >= frame_size:
                 frame = bytes(pending[:frame_size])
@@ -1221,12 +1407,16 @@ async def bridge_once(
                     pending_sync = None
                 samples = decoder.decode_bytes(frame)
                 samples = postprocess(samples, gain_db)
+                session_stats.add(samples)
                 output.push_16k(samples)
                 frames_seen += 1
                 if frames_seen in (1, 10) or frames_seen % 200 == 0:
+                    session_result = session_stats.summary(sample_rate)
                     print(
                         f"AUDIO frames={frames_seen} sent={output.sent_packets} "
-                        f"send_drop={output.dropped_chunks}",
+                        f"send_drop={output.dropped_chunks} "
+                        f"session_frames={session_result['frames']} "
+                        f"peak={session_result['peak']} rms={session_result['rms']:.1f}",
                         flush=True,
                     )
     finally:
@@ -1311,6 +1501,16 @@ def main(argv: list[str] | None = None) -> int:
     config_args, _ = config_parser.parse_known_args(argv)
     config_path = Path(config_args.config).resolve()
     config = load_config(config_path)
+    keys_config = load_keys_config(KEYS_CONFIG_PATH)
+    try:
+        configured_voice_keys = voice_hotkey_from_configs(config, keys_config)
+    except ValueError as exc:
+        configured_voice_keys = list(DEFAULT_VOICE_HOTKEY)
+        print(
+            f"VOICE SHORTCUT CONFIG INVALID error={exc}; fallback=RightAlt",
+            flush=True,
+        )
+    configured_voice_hotkey = "+".join(configured_voice_keys)
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=str(config_path))
     parser.add_argument("--address", default=config.get("address", DEFAULT_ADDRESS))
@@ -1320,7 +1520,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-voice-shortcut", action="store_true")
     parser.add_argument(
-        "--voice-hotkey", default=config.get("voice_hotkey", "LeftAlt+-")
+        "--voice-hotkey", default=configured_voice_hotkey
     )
     parser.add_argument(
         "--voice-trigger-mode",
@@ -1329,20 +1529,39 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
+    raw_argv = list(argv or [])
+    explicit_address = ""
+    for index, item in enumerate(raw_argv):
+        if item == "--address" and index + 1 < len(raw_argv):
+            explicit_address = raw_argv[index + 1]
+            break
+        if item.startswith("--address="):
+            explicit_address = item.split("=", 1)[1]
+            break
+    args.address = discover_and_apply_xiaomi_identity(
+        config,
+        keys_config,
+        config_path,
+        explicit_address=explicit_address,
+    )
     try:
-        args.address = normalize_bluetooth_address(args.address)
+        resolve_hotkey_virtual_keys(args.voice_hotkey)
     except ValueError as exc:
-        parser.error(str(exc))
+        print(
+            f"VOICE SHORTCUT ARGUMENT INVALID value={args.voice_hotkey!r} "
+            f"error={exc}; fallback=RightAlt",
+            flush=True,
+        )
+        args.voice_hotkey = "+".join(DEFAULT_VOICE_HOTKEY)
     if not bool(config.get("voice_shortcut_enabled", True)):
         args.no_voice_shortcut = True
-    keys_config = load_keys_config(KEYS_CONFIG_PATH, address=args.address)
     hid_tap_enabled = bool(config.get("hid_report_tap_enabled", True))
     action_guard = XiaomiTvActionGate(config.get("tv_action_ready_delay", 2.0))
     special_keys = XiaomiSpecialKeyHook(
         action_guard,
         bool(config.get("special_key_hook_enabled", True)),
-        float(config.get("back_repeat_delay", 0.45)),
-        float(config.get("back_repeat_interval", 0.10)),
+        float(config.get("back_repeat_delay", 0.28)),
+        float(config.get("back_repeat_interval", 0.04)),
         float(config.get("volume_repeat_delay", 0.40)),
         float(config.get("volume_repeat_interval", 0.12)),
         keys_config.get("button_bindings", {}),
@@ -1352,11 +1571,17 @@ def main(argv: list[str] | None = None) -> int:
         special_keys.handle_direct_hid_report,
         hid_tap_enabled,
     )
-    hid_report_tap.start()
+    hid_tap_started = hid_report_tap.start()
+    hid_tap_fallback_required = (
+        hid_tap_enabled and not hid_report_tap.dependency_available
+    )
     start_raw_mapping_thread(
-        bool(config.get("raw_mapping_enabled", True)) and not hid_tap_enabled,
+        should_start_raw_mapping(
+            bool(config.get("raw_mapping_enabled", True)),
+            hid_tap_started,
+            hid_tap_fallback_required,
+        ),
         action_guard,
-        args.address,
     )
     try:
         return asyncio.run(run(args, action_guard, special_keys))

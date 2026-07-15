@@ -10,8 +10,8 @@ import uuid
 
 
 ROUTER_HOST = "127.0.0.1"
-PCM_PORT = 30680
-CONTROL_PORT = 30681
+PCM_PORT = int(os.environ.get("REMOTE_BRIDGE_PCM_PORT", "30680"))
+CONTROL_PORT = int(os.environ.get("REMOTE_BRIDGE_AUDIO_CONTROL_PORT", "30681"))
 
 
 class AudioRouterError(RuntimeError):

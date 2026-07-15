@@ -26,9 +26,9 @@ except Exception:
 
 APP_NAME = "iPazzPort遥控器桥接"
 APP_ID = "iPazzPortRemoteBridge"
-APP_VERSION = "1.6.4-managed"
+APP_VERSION = os.environ.get("REMOTE_BRIDGE_T1_VERSION", "1.6.4-managed")
 DEFAULT_HUB_PORT = 28690
-T1_CONTROL_PORT = 30682
+T1_CONTROL_PORT = int(os.environ.get("REMOTE_BRIDGE_T1_CONTROL_PORT", "30682"))
 
 ROOT = Path(__file__).resolve().parent
 from bridges.shortcut_capture import KeyboardShortcutCapture

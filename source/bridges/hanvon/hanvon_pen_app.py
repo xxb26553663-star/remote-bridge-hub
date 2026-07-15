@@ -27,12 +27,14 @@ from PIL import Image, ImageDraw
 
 from . import voice_typing_hid as core
 from bridges.audio_client import AudioRouterClient, AudioRouterError
+from bridges.native_audio import NativeAudioSessionClient, standalone_native_audio_enabled
+from bridges.physical_hotkey_monitor import PhysicalHotkeyMonitor
 from bridges.shortcut_capture import KeyboardShortcutCapture, tokens_to_display
 
 
-APP_NAME = "汉王语音笔桥接"
+APP_NAME = os.environ.get("REMOTE_BRIDGE_V60_APP_NAME", "汉王语音笔桥接")
 APP_ID = "HanvonPenBridge"
-APP_VERSION = "0.3.1"
+APP_VERSION = os.environ.get("REMOTE_BRIDGE_V60_VERSION", "0.3.1")
 SUPPORTED_OS_NOTE = "暂时只支持 Windows"
 DEFAULT_HUB_PORT = 28690
 
@@ -40,6 +42,7 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) el
 APPDATA = Path(os.environ.get("APPDATA", str(Path.home()))) / APP_ID
 CONFIG_PATH = APPDATA / "config.json"
 LOG_PATH = APPDATA / "HanvonPenBridge.log"
+VOICE_RUNTIME_PATH = APPDATA / "voice-runtime.json"
 
 STARTUP_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_REG_NAME = "HanvonPenBridge"
@@ -102,7 +105,7 @@ def default_config() -> dict:
             "voice_hotkey": "Right Alt",
             "voice_trigger_mode": "toggle",
             "pen_mappings": {
-                "mic": _normalize_mapping("right_alt"),
+                "mic": {"type": "hotkey", "value": "Right Alt", "custom": "Right Alt"},
                 "pageup": _normalize_mapping("tail_backspace"),
                 "pagedown": _normalize_mapping("click_enter"),
             },
@@ -415,19 +418,43 @@ class BridgeEngine:
         self._restart = threading.Event()
         self._audio_lock = threading.Lock()
         self._audio_token: str | None = None
+        self._voice_lock = threading.RLock()
+        self._voice_active = False
+        self._shortcut_ignore_until = 0.0
         self._voice_shortcut_down = False
         self._held_voice_hotkey = ""
-        self._audio_router = AudioRouterClient("hanvon")
+        self._audio_router = (
+            NativeAudioSessionClient("hanvon")
+            if standalone_native_audio_enabled()
+            else AudioRouterClient("hanvon")
+        )
+        self._keyboard_hook_failed = threading.Event()
+        self._physical_hotkey_monitor = PhysicalHotkeyMonitor(
+            self._physical_hotkey_target,
+            self._handle_physical_hotkey_edge,
+            self._physical_hotkey_error,
+            lambda: app_log("physical keyboard state monitor ready injected_filter=true"),
+            thread_name="hanvon-physical-hotkey-monitor",
+        )
         self._thread = threading.Thread(target=self._run, name="hanvon-bridge-engine", daemon=True)
         self._keyboard_thread = threading.Thread(target=self._keyboard_hotkey_loop, name="hanvon-keyboard-monitor", daemon=True)
+        self._audio_watchdog_thread = threading.Thread(
+            target=self._audio_watchdog_loop,
+            name="hanvon-audio-state-watchdog",
+            daemon=True,
+        )
 
     def start(self) -> None:
+        self._recover_stale_voice_state()
         self._thread.start()
+        self._physical_hotkey_monitor.start()
         self._keyboard_thread.start()
+        self._audio_watchdog_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._restart.set()
+        self._physical_hotkey_monitor.stop()
         self._close_all_audio("engine_stop")
 
     def restart(self) -> None:
@@ -443,6 +470,121 @@ class BridgeEngine:
     def _audio_is_active(self) -> bool:
         with self._audio_lock:
             return self._audio_token is not None
+
+    def _voice_is_active(self) -> bool:
+        with self._voice_lock:
+            return bool(self._voice_active)
+
+    def _write_voice_runtime_state(
+        self,
+        active: bool,
+        *,
+        cfg: dict | None = None,
+        reason: str,
+    ) -> None:
+        current = cfg or self.get_config()
+        payload = {
+            "active": bool(active),
+            "shortcut_enabled": bool(current.get("voice_shortcut_enabled", True)),
+            "hotkey": str(current.get("voice_hotkey", "Right Alt")),
+            "mode": str(current.get("voice_trigger_mode", "toggle")),
+            "pid": os.getpid(),
+            "reason": str(reason),
+            "updated_at": core.ts(),
+        }
+        APPDATA.mkdir(parents=True, exist_ok=True)
+        temporary = VOICE_RUNTIME_PATH.with_suffix(
+            f".json.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            temporary.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, VOICE_RUNTIME_PATH)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _set_voice_active(
+        self,
+        active: bool,
+        *,
+        cfg: dict | None = None,
+        reason: str,
+    ) -> None:
+        self._voice_active = bool(active)
+        self._write_voice_runtime_state(active, cfg=cfg, reason=reason)
+
+    def _mark_shortcut_injected(self) -> None:
+        # GetAsyncKeyState may briefly observe our own SendInput chord. Keep the
+        # keyboard monitor from interpreting that synthetic edge as a second,
+        # physical toggle.
+        self._shortcut_ignore_until = max(
+            self._shortcut_ignore_until,
+            time.monotonic() + 0.35,
+        )
+
+    def _send_voice_shortcut_start(self, cfg: dict) -> None:
+        hotkey = str(cfg.get("voice_hotkey", "Right Alt"))
+        mode = str(cfg.get("voice_trigger_mode", "toggle"))
+        self._mark_shortcut_injected()
+        if mode == "hold":
+            send_hotkey_down(hotkey)
+            self._voice_shortcut_down = True
+            self._held_voice_hotkey = hotkey
+        else:
+            send_hotkey(hotkey)
+
+    def _send_voice_shortcut_stop(self, cfg: dict, reason: str) -> None:
+        hotkey = str(cfg.get("voice_hotkey", "Right Alt"))
+        mode = str(cfg.get("voice_trigger_mode", "toggle"))
+        self._mark_shortcut_injected()
+        if mode == "hold":
+            self._release_voice_shortcut(reason)
+        else:
+            send_hotkey(hotkey)
+
+    def _recover_stale_voice_state(self) -> None:
+        if not VOICE_RUNTIME_PATH.is_file():
+            return
+        try:
+            previous = json.loads(VOICE_RUNTIME_PATH.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            app_log(f"voice runtime recovery warning: {exc}")
+            return
+        if not previous.get("active"):
+            return
+        hotkey = str(previous.get("hotkey") or "Right Alt")
+        mode = str(previous.get("mode") or "toggle")
+        shortcut_enabled = bool(previous.get("shortcut_enabled", True))
+        recovered = not shortcut_enabled
+        if shortcut_enabled:
+            try:
+                self._mark_shortcut_injected()
+                if mode == "hold":
+                    send_hotkey_up(hotkey)
+                else:
+                    send_hotkey(hotkey)
+                recovered = True
+                app_log(
+                    "voice state recovered "
+                    f"previous_pid={previous.get('pid')} mode={mode} hotkey={hotkey}"
+                )
+            except Exception as exc:
+                app_log(f"voice state recovery failed: {exc}")
+        if recovered:
+            self._write_voice_runtime_state(
+                False,
+                cfg={
+                    "voice_shortcut_enabled": shortcut_enabled,
+                    "voice_hotkey": hotkey,
+                    "voice_trigger_mode": mode,
+                },
+                reason="startup_recovery",
+            )
 
     def _open_pen_audio(self) -> bool:
         with self._audio_lock:
@@ -469,8 +611,22 @@ class BridgeEngine:
                 app_log(f"audio close warning reason={reason}: {exc}")
 
     def _close_all_audio(self, reason: str) -> None:
-        self._release_voice_shortcut(reason)
-        self._close_pen_audio(reason)
+        with self._voice_lock:
+            cfg = self.get_config()
+            if self._voice_active and cfg.get("voice_shortcut_enabled", True):
+                try:
+                    self._send_voice_shortcut_stop(cfg, reason)
+                    self._set_voice_active(False, cfg=cfg, reason=reason)
+                    app_log(f"voice input stopped reason={reason}")
+                except Exception as exc:
+                    # Keep the persisted active bit. A clean next start will
+                    # retry the release instead of assuming the input is off.
+                    app_log(f"voice input stop warning reason={reason}: {exc}")
+            else:
+                self._release_voice_shortcut(reason)
+                if self._voice_active:
+                    self._set_voice_active(False, cfg=cfg, reason=reason)
+            self._close_pen_audio(reason)
 
     def _release_voice_shortcut(self, reason: str) -> None:
         if not self._voice_shortcut_down:
@@ -483,29 +639,134 @@ class BridgeEngine:
         self._voice_shortcut_down = False
         self._held_voice_hotkey = ""
 
-    def _handle_voice_button(self, cfg: dict, was_active: bool) -> str:
+    def _handle_voice_button(self, cfg: dict) -> str:
         enabled = bool(cfg.get("voice_shortcut_enabled", True))
         hotkey = str(cfg.get("voice_hotkey", "Right Alt"))
         mode = str(cfg.get("voice_trigger_mode", "toggle"))
-        if not was_active:
-            self._open_pen_audio()
-            if cfg.get("refresh_mic_before_pen_hotkey", True):
-                core.refresh_v60_mic("pen_mic_key", cfg)
+        with self._voice_lock:
+            # Read the state only after taking the same lock used by the
+            # keyboard-hotkey path.  Reading it before entering this lock
+            # allowed a keyboard edge to race a pen edge and invert the two
+            # state machines (audio/input state could end up one press apart).
+            was_active = bool(self._voice_active)
+            if not was_active:
+                if not self._open_pen_audio():
+                    # Do not toggle the input method unless the microphone route
+                    # actually opened. Otherwise the next physical press is also
+                    # treated as "start" and the two toggle states become inverted.
+                    app_log("voice start cancelled: audio route unavailable")
+                    return "voice_start_failed:audio_unavailable"
+                if cfg.get("refresh_mic_before_pen_hotkey", True):
+                    core.refresh_v60_mic("pen_mic_key", cfg)
+                try:
+                    if enabled:
+                        self._send_voice_shortcut_start(cfg)
+                    self._set_voice_active(True, cfg=cfg, reason="pen_start")
+                except Exception:
+                    self._release_voice_shortcut("shortcut_start_failed")
+                    self._close_pen_audio("shortcut_start_failed")
+                    self._set_voice_active(
+                        False,
+                        cfg=cfg,
+                        reason="shortcut_start_failed",
+                    )
+                    raise
+                return f"voice_start:{mode}:{hotkey}" if enabled else "voice_audio_start"
             if enabled:
-                if mode == "hold":
-                    send_hotkey_down(hotkey)
-                    self._voice_shortcut_down = True
-                    self._held_voice_hotkey = hotkey
-                else:
-                    send_hotkey(hotkey)
-            return f"voice_start:{mode}:{hotkey}" if enabled else "voice_audio_start"
-        if enabled:
-            if mode == "hold":
-                self._release_voice_shortcut("second_press")
-            else:
-                send_hotkey(hotkey)
-        self._close_pen_audio("second_press", tail_ms=120)
-        return f"voice_stop:{mode}:{hotkey}" if enabled else "voice_audio_stop"
+                self._send_voice_shortcut_stop(cfg, "second_press")
+            self._set_voice_active(False, cfg=cfg, reason="second_press")
+            self._close_pen_audio("second_press", tail_ms=120)
+            return f"voice_stop:{mode}:{hotkey}" if enabled else "voice_audio_stop"
+
+    def _handle_external_voice_hotkey(self, cfg: dict, down: bool) -> str:
+        mode = str(cfg.get("voice_trigger_mode", "toggle"))
+        if time.monotonic() <= self._shortcut_ignore_until:
+            return "synthetic_ignored"
+        if mode == "toggle" and not down:
+            return "toggle_release_ignored"
+        with self._voice_lock:
+            active = self._voice_active
+            if (mode == "toggle" and active) or (mode == "hold" and not down and active):
+                self._set_voice_active(False, cfg=cfg, reason="keyboard_stop")
+                self._close_pen_audio("keyboard_stop", tail_ms=120)
+                app_log("voice state synchronized from physical keyboard: stop")
+                return "keyboard_stop"
+            if down and not active:
+                if not self._open_pen_audio():
+                    app_log("keyboard voice start has no audio route")
+                    return "keyboard_start_failed:audio_unavailable"
+                if cfg.get("refresh_mic_before_pen_hotkey", True):
+                    core.refresh_v60_mic("keyboard_voice_start", cfg)
+                self._set_voice_active(True, cfg=cfg, reason="keyboard_start")
+                app_log("voice state synchronized from physical keyboard: start")
+                return "keyboard_start"
+        return "keyboard_noop"
+
+    def _physical_hotkey_target(self) -> tuple[int, ...]:
+        cfg = self.get_config()
+        if not cfg.get("keyboard_hotkey_state_sync", True):
+            return ()
+        return tuple(parse_hotkey(cfg.get("voice_hotkey", "Right Alt")))
+
+    def _handle_physical_hotkey_edge(self, down: bool) -> None:
+        cfg = self.get_config()
+        result = self._handle_external_voice_hotkey(cfg, down)
+        if (
+            down
+            and result not in {"synthetic_ignored", "toggle_release_ignored"}
+            and cfg.get("keyboard_hotkey_mic_refresh", True)
+        ):
+            core.refresh_v60_mic(
+                f"physical_keyboard_hotkey={cfg.get('voice_hotkey', 'Right Alt')}",
+                cfg,
+            )
+
+    def _physical_hotkey_error(self, message: str) -> None:
+        if not self._stop.is_set():
+            app_log(f"physical keyboard monitor warning: {message}; using polling fallback")
+            self._keyboard_hook_failed.set()
+
+    def _reconcile_lost_audio(self, token: str, reason: str) -> bool:
+        with self._voice_lock:
+            with self._audio_lock:
+                if self._audio_token != token:
+                    return False
+                self._audio_token = None
+            cfg = self.get_config()
+            if self._voice_active and cfg.get("voice_shortcut_enabled", True):
+                try:
+                    self._send_voice_shortcut_stop(cfg, reason)
+                    self._set_voice_active(False, cfg=cfg, reason=reason)
+                except Exception as exc:
+                    app_log(f"voice state reconcile warning: {exc}")
+            elif self._voice_active:
+                self._set_voice_active(False, cfg=cfg, reason=reason)
+            app_log(f"audio session lost; voice state reconciled reason={reason}")
+            return True
+
+    def _audio_watchdog_loop(self) -> None:
+        unavailable_count = 0
+        while not self._stop.wait(0.5):
+            with self._audio_lock:
+                token = self._audio_token
+            if token is None:
+                unavailable_count = 0
+                continue
+            missing = False
+            try:
+                status = self._audio_router.status()
+                source = (status.get("sources") or {}).get("hanvon")
+                missing = not source or int(source.get("client_pid") or 0) != os.getpid()
+                unavailable_count = 0
+            except (AudioRouterError, OSError):
+                unavailable_count += 1
+                if unavailable_count < 3:
+                    continue
+                missing = True
+            if not missing:
+                continue
+            self._reconcile_lost_audio(token, "audio_session_lost")
+            unavailable_count = 0
 
     def get_config(self) -> dict:
         with self._config_lock:
@@ -614,9 +875,8 @@ class BridgeEngine:
                 last_fire[logical] = now
                 mapping = mappings.get(logical, _normalize_mapping("disabled"))
                 try:
-                    mic_was_active = logical == "mic" and self._audio_is_active()
                     if logical == "mic":
-                        action_result = self._handle_voice_button(cfg, mic_was_active)
+                        action_result = self._handle_voice_button(cfg)
                     else:
                         action_result = execute_mapping(mapping)
                     label = dict(PEN_KEYS).get(logical, logical)
@@ -642,16 +902,26 @@ class BridgeEngine:
     def _keyboard_hotkey_loop(self) -> None:
         was_down = {}
         while not self._stop.is_set():
+            if not self._keyboard_hook_failed.wait(0.2):
+                continue
             cfg = self.get_config()
-            if not cfg.get("keyboard_hotkey_mic_refresh", True):
+            if not cfg.get("keyboard_hotkey_state_sync", True):
                 time.sleep(0.2)
                 continue
             try:
                 hotkey = cfg.get("voice_hotkey", "Right Alt")
                 vks = tuple(parse_hotkey(hotkey))
                 down = all(bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000) for vk in vks)
-                if down and not was_down.get(vks, False):
-                    core.refresh_v60_mic(f"keyboard_hotkey={hotkey}", cfg)
+                previous = was_down.get(vks, False)
+                if down and not previous:
+                    result = self._handle_external_voice_hotkey(cfg, True)
+                    if (
+                        result != "synthetic_ignored"
+                        and cfg.get("keyboard_hotkey_mic_refresh", True)
+                    ):
+                        core.refresh_v60_mic(f"keyboard_hotkey={hotkey}", cfg)
+                elif not down and previous and cfg.get("voice_trigger_mode") == "hold":
+                    self._handle_external_voice_hotkey(cfg, False)
                 was_down[vks] = down
                 time.sleep(max(0.01, int(cfg.get("keyboard_hotkey_poll_ms", 25)) / 1000.0))
             except Exception as exc:

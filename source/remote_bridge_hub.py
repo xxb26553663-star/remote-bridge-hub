@@ -31,10 +31,12 @@ from bridges.audio_client import AudioRouterClient, AudioRouterError
 
 APP_NAME = "遥控器中心"
 APP_ID = "RemoteBridgeHub"
-APP_VERSION = "0.6.11"
+APP_VERSION = "0.6.29"
 DEFAULT_COMMUNITY_URL = "https://ai.2655ai.com/voice#community"
+VB_CABLE_URL = "https://vb-audio.com/Cable/"
 SHOW_PORT = 28690
 T1_CONTROL_PORT = 30682
+HANVON_CONTROL_PORT = 30683
 CREATE_NO_WINDOW = 0x08000000
 
 APPDATA = Path(os.environ.get("APPDATA", str(Path.home()))) / APP_ID
@@ -51,6 +53,7 @@ INTERNAL_ROLES = frozenset(
     {
         "audio",
         "xiaomi-worker",
+        "xiaomi-hid-injector",
         "t1-worker",
         "hanvon-worker",
         "xiaomi-settings",
@@ -85,7 +88,7 @@ def default_config() -> dict:
         "auto_restart": True,
         "start_minimized": True,
         "community_url": DEFAULT_COMMUNITY_URL,
-        "enabled": {"xiaomi": False, "t1": True, "hanvon": True},
+        "enabled": {"xiaomi": True, "t1": True, "hanvon": True},
     }
 
 
@@ -142,6 +145,21 @@ def t1_control_request(op: str, timeout: float = 0.5) -> dict:
         raise RuntimeError("T1 status response did not match the request")
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error") or "T1 control failed"))
+    return result
+
+
+def hanvon_control_request(op: str, timeout: float = 0.5) -> dict:
+    request_id = uuid.uuid4().hex
+    payload = json.dumps({"op": op, "request_id": request_id}).encode("utf-8")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(timeout)
+        client.sendto(payload, ("127.0.0.1", HANVON_CONTROL_PORT))
+        response, _ = client.recvfrom(4096)
+    result = json.loads(response.decode("utf-8"))
+    if result.get("request_id") != request_id:
+        raise RuntimeError("Hanvon status response did not match the request")
+    if not result.get("ok"):
+        raise RuntimeError(str(result.get("error") or "Hanvon control failed"))
     return result
 
 
@@ -307,6 +325,17 @@ class ManagedBridge:
                         app_log(f"graceful stop t1 pid={process.pid}")
                 except Exception as exc:
                     app_log(f"graceful stop fallback t1 pid={process.pid}: {exc}")
+            elif self.spec.bridge_id == "hanvon":
+                try:
+                    status = hanvon_control_request("status", timeout=0.35)
+                    if int(status.get("pid") or 0) == process.pid:
+                        hanvon_control_request("shutdown", timeout=2.0)
+                        process.wait(timeout=4.0)
+                        app_log(f"graceful stop hanvon pid={process.pid}")
+                except Exception as exc:
+                    app_log(
+                        f"graceful stop fallback hanvon pid={process.pid}: {exc}"
+                    )
             try:
                 if process.poll() is None:
                     process.terminate()
@@ -346,7 +375,12 @@ class ManagedBridge:
             except OSError:
                 pass
             self.log_stream = None
-        self.restart_after = time.monotonic() + 3.0
+        retry_delay = (
+            30.0
+            if self.spec.bridge_id == "audio" and self.last_exit_code == 20
+            else 3.0
+        )
+        self.restart_after = time.monotonic() + retry_delay
 
 
 class BridgeManager:
@@ -380,6 +414,7 @@ class BridgeManager:
                 "hanvon",
                 "汉王 V60",
                 "hanvon-worker",
+                ("--control-port", str(HANVON_CONTROL_PORT)),
             ),
         )
         self.bridges = {
@@ -502,13 +537,32 @@ class BridgeManager:
         return {"voice_active": False, "unavailable": True}
 
 
+def bridge_toggle_label(enabled: bool) -> str:
+    """Return an unambiguous label for a bridge enable toggle."""
+
+    return "✓ 已启用" if enabled else "○ 已停用"
+
+
+def audio_status_text(alive: bool, exit_code: int | None) -> str:
+    if alive:
+        return "语音驱动正常 · 普通按键和语音功能均可使用"
+    if exit_code == 20:
+        return "语音驱动未就绪 · 普通按键仍可使用 · 安装 VB-CABLE 后点“重启全部”"
+    if exit_code is None:
+        return "正在检测语音驱动 · 普通按键不受影响"
+    return f"语音驱动异常（代码 {exit_code}）· 普通按键仍可使用"
+
+
 class HubApplication:
     def __init__(self, root: tk.Tk, manager: BridgeManager):
         self.root = root
         self.manager = manager
         self.closing = False
         self.status_labels: dict[str, tk.StringVar] = {}
+        self.audio_status_var = tk.StringVar(value=audio_status_text(False, None))
         self.enabled_vars: dict[str, tk.BooleanVar] = {}
+        self.toggle_labels: dict[str, tk.StringVar] = {}
+        self.toggle_buttons: dict[str, ttk.Button] = {}
         self.tray: pystray.Icon | None = None
         self.command_queue: queue.Queue[tuple[str, str | None]] = queue.Queue()
         self.settings_processes: list[subprocess.Popen] = []
@@ -519,8 +573,8 @@ class HubApplication:
 
     def _build_window(self) -> None:
         self.root.title(f"{APP_NAME} v{APP_VERSION}")
-        self.root.geometry("700x505")
-        self.root.minsize(640, 470)
+        self.root.geometry("700x545")
+        self.root.minsize(640, 510)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
         self.root.configure(bg="#0f172a")
 
@@ -558,10 +612,28 @@ class HubApplication:
             font=("Microsoft YaHei UI", 9),
         )
         style.configure(
-            "Card.TCheckbutton",
-            background="#1e293b",
-            foreground="#e2e8f0",
+            "ToggleOn.TButton",
+            background="#16a34a",
+            foreground="#ffffff",
+            font=("Microsoft YaHei UI", 9, "bold"),
+            padding=(10, 5),
+        )
+        style.map(
+            "ToggleOn.TButton",
+            background=[("active", "#22c55e"), ("pressed", "#15803d")],
+            foreground=[("disabled", "#d1fae5")],
+        )
+        style.configure(
+            "ToggleOff.TButton",
+            background="#475569",
+            foreground="#f8fafc",
             font=("Microsoft YaHei UI", 9),
+            padding=(10, 5),
+        )
+        style.map(
+            "ToggleOff.TButton",
+            background=[("active", "#64748b"), ("pressed", "#334155")],
+            foreground=[("disabled", "#cbd5e1")],
         )
 
         outer = ttk.Frame(self.root, style="Hub.TFrame", padding=20)
@@ -571,7 +643,20 @@ class HubApplication:
             outer,
             text="一个托盘统一管理三套成熟桥接 · 全部后台无窗口运行",
             style="Body.TLabel",
-        ).pack(anchor="w", pady=(3, 16))
+        ).pack(anchor="w", pady=(3, 10))
+
+        audio_bar = ttk.Frame(outer, style="Card.TFrame", padding=(12, 8))
+        audio_bar.pack(fill="x", pady=(0, 8))
+        ttk.Label(
+            audio_bar,
+            textvariable=self.audio_status_var,
+            style="Status.TLabel",
+        ).pack(side="left", fill="x", expand=True)
+        ttk.Button(
+            audio_bar,
+            text="语音驱动帮助",
+            command=lambda: webbrowser.open(VB_CABLE_URL, new=2),
+        ).pack(side="right", padx=(8, 0))
 
         for bridge_id, bridge in self.manager.bridges.items():
             card = ttk.Frame(outer, style="Card.TFrame", padding=12)
@@ -580,13 +665,15 @@ class HubApplication:
             name.grid(row=0, column=0, sticky="w")
             enabled = tk.BooleanVar(value=self.manager.enabled(bridge_id))
             self.enabled_vars[bridge_id] = enabled
-            toggle = ttk.Checkbutton(
+            toggle_label = tk.StringVar(value=bridge_toggle_label(enabled.get()))
+            self.toggle_labels[bridge_id] = toggle_label
+            toggle = ttk.Button(
                 card,
-                text="启用",
-                variable=enabled,
-                style="Card.TCheckbutton",
+                textvariable=toggle_label,
+                style="ToggleOn.TButton" if enabled.get() else "ToggleOff.TButton",
                 command=lambda bid=bridge_id: self._toggle(bid),
             )
+            self.toggle_buttons[bridge_id] = toggle
             toggle.grid(row=0, column=1, padx=8)
             ttk.Button(
                 card,
@@ -729,12 +816,24 @@ class HubApplication:
     def hide(self) -> None:
         self.root.withdraw()
 
+    def _refresh_toggle(self, bridge_id: str) -> None:
+        enabled = bool(self.enabled_vars[bridge_id].get())
+        self.toggle_labels[bridge_id].set(bridge_toggle_label(enabled))
+        self.toggle_buttons[bridge_id].configure(
+            style="ToggleOn.TButton" if enabled else "ToggleOff.TButton"
+        )
+
     def _toggle(self, bridge_id: str) -> None:
+        previous = bool(self.enabled_vars[bridge_id].get())
+        self.enabled_vars[bridge_id].set(not previous)
+        self._refresh_toggle(bridge_id)
         try:
             self.manager.set_enabled(
                 bridge_id, self.enabled_vars[bridge_id].get()
             )
         except Exception as exc:
+            self.enabled_vars[bridge_id].set(previous)
+            self._refresh_toggle(bridge_id)
             messagebox.showerror(APP_NAME, str(exc))
 
     def _open_settings(self, bridge_id: str) -> None:
@@ -765,6 +864,7 @@ class HubApplication:
         try:
             self.manager.restart(bridge_id)
             self.enabled_vars[bridge_id].set(True)
+            self._refresh_toggle(bridge_id)
         except Exception as exc:
             messagebox.showerror(APP_NAME, str(exc))
 
@@ -809,6 +909,7 @@ class HubApplication:
                 try:
                     self.manager.restart(bridge_id)
                     self.enabled_vars[bridge_id].set(True)
+                    self._refresh_toggle(bridge_id)
                 except Exception as exc:
                     app_log(f"remote restart error {bridge_id}: {exc}")
             elif command == "settings" and bridge_id:
@@ -818,6 +919,12 @@ class HubApplication:
                 return
         self.manager.ensure_running()
         running = self.manager.running_count()
+        self.audio_status_var.set(
+            audio_status_text(
+                self.manager.audio_router.alive,
+                self.manager.audio_router.last_exit_code,
+            )
+        )
         t1_runtime = self.manager.t1_runtime_status()
         for bridge_id, bridge in self.manager.bridges.items():
             if bridge.alive:
@@ -871,6 +978,10 @@ def run_internal_role(role: str, argv: list[str]) -> int:
         from bridges.xiaomi import atvv_live_bridge
 
         return atvv_live_bridge.main(argv)
+    if role == "xiaomi-hid-injector":
+        from bridges.xiaomi import hid_tap_injector
+
+        return hid_tap_injector.main(argv)
     if role == "t1-worker":
         from bridges.t1 import app as t1_app
 
@@ -894,6 +1005,20 @@ def run_internal_role(role: str, argv: list[str]) -> int:
     raise ValueError(f"未知内部角色: {role}")
 
 
+def run_internal_role_safely(role: str, argv: list[str]) -> int:
+    """Keep packaged background roles from showing PyInstaller tracebacks."""
+
+    try:
+        return run_internal_role(role, argv)
+    except Exception as exc:
+        app_log(f"internal role failed role={role} error={type(exc).__name__}: {exc}")
+        print(
+            f"INTERNAL ROLE FAILED role={role} error={type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return 70
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments[:1] == ["--role"]:
@@ -904,7 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
         if role not in INTERNAL_ROLES:
             app_log(f"未知内部角色: {role}")
             return 2
-        return run_internal_role(role, arguments[2:])
+        return run_internal_role_safely(role, arguments[2:])
     if arguments:
         app_log(f"unsupported hub arguments: {arguments!r}")
         return 2

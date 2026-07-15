@@ -45,13 +45,32 @@ class FakeManager:
 
 
 class CommunityEntryTests(unittest.TestCase):
+    def test_xiaomi_hid_injector_is_an_allowed_internal_role(self) -> None:
+        self.assertIn("xiaomi-hid-injector", hub.INTERNAL_ROLES)
+
+    def test_bridge_toggle_labels_make_enabled_state_explicit(self) -> None:
+        self.assertEqual(hub.bridge_toggle_label(True), "✓ 已启用")
+        self.assertEqual(hub.bridge_toggle_label(False), "○ 已停用")
+
+    def test_missing_voice_driver_keeps_normal_buttons_available(self) -> None:
+        text = hub.audio_status_text(False, 20)
+        self.assertIn("语音驱动未就绪", text)
+        self.assertIn("普通按键仍可使用", text)
+
+    def test_internal_role_failure_is_logged_instead_of_escaping(self) -> None:
+        with (
+            patch.object(hub, "run_internal_role", side_effect=RuntimeError("simulated")),
+            patch.object(hub, "app_log") as logged,
+            patch("builtins.print"),
+        ):
+            result = hub.run_internal_role_safely("audio", [])
+        self.assertEqual(result, 70)
+        self.assertIn("internal role failed role=audio", logged.call_args.args[0])
+
     def test_default_config_uses_stable_https_community_url(self) -> None:
         config = hub.default_config()
         self.assertEqual(config["community_url"], hub.DEFAULT_COMMUNITY_URL)
         self.assertTrue(config["community_url"].startswith("https://"))
-
-    def test_xiaomi_bridge_waits_for_device_configuration(self) -> None:
-        self.assertFalse(hub.default_config()["enabled"]["xiaomi"])
 
     def test_community_url_rejects_insecure_or_credentialed_values(self) -> None:
         self.assertEqual(hub.validated_community_url("http://join.example/group"), "")
@@ -75,12 +94,24 @@ class CommunityEntryTests(unittest.TestCase):
             application.root = root
             application.manager = FakeManager()
             application.status_labels = {}
+            application.audio_status_var = tk.StringVar(
+                value=hub.audio_status_text(False, None)
+            )
             application.enabled_vars = {}
+            application.toggle_labels = {}
+            application.toggle_buttons = {}
             application._build_window()
             root.update_idletasks()
             texts = widget_texts(root)
             self.assertIn("用户社群", texts)
             self.assertIn("查看微信二维码", texts)
+            self.assertEqual(
+                {value.get() for value in application.toggle_labels.values()},
+                {"✓ 已启用"},
+            )
+            self.assertTrue(
+                all(widget.winfo_class() == "TButton" for widget in application.toggle_buttons.values())
+            )
             self.assertLessEqual(root.winfo_reqheight(), root.winfo_screenheight())
         finally:
             root.destroy()
