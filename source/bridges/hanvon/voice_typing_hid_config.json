@@ -31,7 +31,6 @@
   "keyboard_hotkey_poll_ms": 25,
   "keyboard_hotkey_debounce_ms": 500,
   "keyboard_hotkey_vks": [
-    "0xA5",
-    "0x12"
+    "0xA5"
   ]
 }

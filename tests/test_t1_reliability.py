@@ -18,7 +18,7 @@ if str(SOURCE) not in sys.path:
 from bridges import audio_client
 from bridges.audio import audio_router
 from bridges.t1 import app as t1_app
-from bridges.t1 import bridge_core
+from bridges import raw_input_bridge as bridge_core
 from bridges.xiaomi import xiaomi_config
 
 

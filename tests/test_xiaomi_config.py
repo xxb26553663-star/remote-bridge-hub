@@ -7,9 +7,13 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1] / "source"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
+from bridges.xiaomi import xiaomi_config  # noqa: E402
 from bridges.xiaomi.xiaomi_config import (  # noqa: E402
-    bluetooth_device_token,
+    DEFAULT_ADDRESS,
+    apply_remote_identity,
+    default_config,
     default_keys_config,
+    device_token_from_address,
     normalize_bluetooth_address,
 )
 
@@ -33,11 +37,18 @@ class XiaomiConfigTests(unittest.TestCase):
 
     def test_device_filter_is_derived_from_address(self):
         address = "AA:BB:CC:DD:EE:FF"
-        self.assertEqual(bluetooth_device_token(address), "aabbccddeeff")
-        self.assertEqual(
-            default_keys_config(address)["device_match"], ["aabbccddeeff"]
-        )
+        config = default_config()
+        keys_config = default_keys_config()
+        self.assertEqual(device_token_from_address(address), "aabbccddeeff")
+        self.assertEqual(apply_remote_identity(config, keys_config, address), address)
+        self.assertEqual(config["address"], address)
+        self.assertEqual(keys_config["device_match"], ["aabbccddeeff"])
+
+    def test_defaults_do_not_embed_a_user_device(self):
+        self.assertEqual(DEFAULT_ADDRESS, "")
+        self.assertEqual(default_config()["address"], "")
         self.assertEqual(default_keys_config()["device_match"], [])
+        self.assertFalse(hasattr(xiaomi_config, "LEGACY_TEST_ADDRESS"))
 
 
 if __name__ == "__main__":

@@ -22,8 +22,13 @@ import sounddevice as sd
 
 
 DEFAULT_OUTPUT_NAME = "CABLE Input (VB-Audio Virtual Cable)"
-DEFAULT_PCM_PORT = 30680
-DEFAULT_CONTROL_PORT = 30681
+DEFAULT_PCM_PORT = int(os.environ.get("REMOTE_BRIDGE_PCM_PORT", "30680"))
+DEFAULT_CONTROL_PORT = int(os.environ.get("REMOTE_BRIDGE_AUDIO_CONTROL_PORT", "30681"))
+EXIT_AUDIO_DEVICE_UNAVAILABLE = 20
+
+
+class AudioDeviceUnavailable(RuntimeError):
+    """The Windows audio endpoint required for voice routing is unavailable."""
 
 
 def ignore_windows_udp_connreset(endpoint: socket.socket) -> None:
@@ -48,7 +53,11 @@ def find_device(name: str, input_device: bool) -> int:
     exact: list[int] = []
     partial: list[int] = []
     needle = name.casefold()
-    for index, item in enumerate(sd.query_devices()):
+    try:
+        devices = sd.query_devices()
+    except Exception as exc:
+        raise AudioDeviceUnavailable(f"无法读取 Windows 音频设备：{exc}") from None
+    for index, item in enumerate(devices):
         channels = int(item["max_input_channels" if input_device else "max_output_channels"])
         if channels < 1:
             continue
@@ -62,7 +71,7 @@ def find_device(name: str, input_device: bool) -> int:
     matches = exact or partial
     if not matches:
         kind = "microphone" if input_device else "virtual microphone playback device"
-        raise RuntimeError(f"{kind} not found: {name}")
+        raise AudioDeviceUnavailable(f"{kind} not found: {name}")
     for preferred_api in (
         "Windows WASAPI",
         "Windows WDM-KS",
@@ -200,6 +209,7 @@ class PacketOutput:
         self._sources_lock = threading.Lock()
         self.dropped = 0
         self.underflows = 0
+        self._reset_packet_stats()
         self.stream = sd.OutputStream(
             samplerate=48000,
             blocksize=0,
@@ -219,10 +229,61 @@ class PacketOutput:
         finally:
             self.stream.close()
 
-    def put(self, payload: bytes) -> None:
+    def _reset_packet_stats(self) -> None:
+        self.packet_chunks = 0
+        self.packet_samples = 0
+        self.packet_peak = 0
+        self.packet_signal_chunks = 0
+        self.packet_sum_squares = 0.0
+        self.packet_started_at: float | None = None
+        self.packet_last_at: float | None = None
+        self._packet_dropped_start = self.dropped
+        self._packet_underflows_start = self.underflows
+
+    def packet_stats(self, reset: bool = False) -> dict:
+        rms = (
+            (self.packet_sum_squares / self.packet_samples) ** 0.5
+            if self.packet_samples
+            else 0.0
+        )
+        wall_ms = (
+            max(0.0, ((self.packet_last_at or time.monotonic()) - self.packet_started_at) * 1000.0)
+            if self.packet_started_at is not None
+            else 0.0
+        )
+        result = {
+            "chunks": self.packet_chunks,
+            "samples": self.packet_samples,
+            "audio_ms": self.packet_samples * 1000.0 / 48000.0,
+            "wall_ms": wall_ms,
+            "peak": self.packet_peak,
+            "rms": rms,
+            "signal_chunks": self.packet_signal_chunks,
+            "dropped": self.dropped - self._packet_dropped_start,
+            "underflows": self.underflows - self._packet_underflows_start,
+        }
+        if reset:
+            self._reset_packet_stats()
+        return result
+
+    def put(self, payload: bytes) -> bool:
         if not payload or len(payload) % 2:
-            return
+            return False
         samples = np.frombuffer(payload, dtype="<i2").copy()
+        first_chunk = self.packet_chunks == 0
+        now = time.monotonic()
+        if first_chunk:
+            self.packet_started_at = now
+        self.packet_last_at = now
+        pcm32 = samples.astype(np.int32)
+        peak = int(np.max(np.abs(pcm32))) if pcm32.size else 0
+        pcm64 = pcm32.astype(np.float64)
+        self.packet_chunks += 1
+        self.packet_samples += int(samples.size)
+        self.packet_peak = max(self.packet_peak, peak)
+        self.packet_sum_squares += float(np.dot(pcm64, pcm64))
+        if peak >= 33:
+            self.packet_signal_chunks += 1
         try:
             self._chunks.put_nowait(samples)
         except queue.Full:
@@ -232,6 +293,7 @@ class PacketOutput:
                 self._chunks.put_nowait(samples)
             except (queue.Empty, queue.Full):
                 pass
+        return first_chunk
 
     def clear(self) -> None:
         self._current = np.empty(0, dtype=np.int16)
@@ -297,6 +359,28 @@ class AudioRouter:
         self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         ignore_windows_udp_connreset(self.control)
         self.control.bind(("127.0.0.1", control_port))
+        self.pcm_peer: tuple[str, int] | None = None
+
+    def _finish_pcm_session(self, reason: str) -> None:
+        stats = self.output.packet_stats(reset=True)
+        if not stats["chunks"]:
+            self.pcm_peer = None
+            return
+        peer = (
+            f"{self.pcm_peer[0]}:{self.pcm_peer[1]}"
+            if self.pcm_peer is not None
+            else "?"
+        )
+        print(
+            f"PCM SESSION CLOSED reason={reason} peer={peer} "
+            f"chunks={stats['chunks']} samples={stats['samples']} "
+            f"audio_ms={stats['audio_ms']:.0f} wall_ms={stats['wall_ms']:.0f} "
+            f"peak={stats['peak']} rms={stats['rms']:.1f} "
+            f"signal_chunks={stats['signal_chunks']} dropped={stats['dropped']} "
+            f"underflows={stats['underflows']}",
+            flush=True,
+        )
+        self.pcm_peer = None
 
     def _reply(self, peer, payload: dict) -> None:
         try:
@@ -467,9 +551,26 @@ class AudioRouter:
                     elif payload == b"PING":
                         self.pcm.sendto(b"PONG", peer)
                     elif payload == b"CLEAR":
+                        self._finish_pcm_session("clear")
                         self.output.clear()
+                    elif payload == b"END":
+                        self._finish_pcm_session("client_end")
                     elif payload not in {b"STOP", b""}:
-                        self.output.put(payload)
+                        first_chunk = self.output.put(payload)
+                        if first_chunk:
+                            self.pcm_peer = peer
+                            print(
+                                f"PCM SESSION OPEN peer={peer[0]}:{peer[1]}",
+                                flush=True,
+                            )
+                        stats = self.output.packet_stats()
+                        if stats["chunks"] in (1, 10) or stats["chunks"] % 200 == 0:
+                            print(
+                                f"PCM AUDIO chunks={stats['chunks']} "
+                                f"audio_ms={stats['audio_ms']:.0f} peak={stats['peak']} "
+                                f"rms={stats['rms']:.1f} dropped={stats['dropped']}",
+                                flush=True,
+                            )
                 self._expire_sessions()
                 now = time.monotonic()
                 if now - last_parent_check >= 1.0:
@@ -480,6 +581,7 @@ class AudioRouter:
         finally:
             for owner in tuple(self.sessions):
                 self._close_owner(owner, "router_exit")
+            self._finish_pcm_session("router_exit")
             self.output.close()
             self.pcm.close()
             self.control.close()
@@ -492,12 +594,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--control-port", type=int, default=DEFAULT_CONTROL_PORT)
     parser.add_argument("--parent-pid", type=int, default=0)
     args = parser.parse_args(argv)
-    router = AudioRouter(
-        args.output_device,
-        args.pcm_port,
-        args.control_port,
-        args.parent_pid,
-    )
+    try:
+        router = AudioRouter(
+            args.output_device,
+            args.pcm_port,
+            args.control_port,
+            args.parent_pid,
+        )
+    except AudioDeviceUnavailable as exc:
+        print(f"AUDIO ROUTER UNAVAILABLE: {exc}", flush=True)
+        return EXIT_AUDIO_DEVICE_UNAVAILABLE
     return router.run()
 
 

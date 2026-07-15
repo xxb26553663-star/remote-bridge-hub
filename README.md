@@ -1,68 +1,85 @@
 # 遥控器中心 Remote Bridge Hub
 
-把常见蓝牙遥控器和语音笔接入 Windows，统一处理语音输入、空中飞鼠、翻页、快捷键与按键映射。
+一个仓库，三套可独立安装的 Windows 硬件桥接程序。源码共享底层能力，发行时互不捆绑。
 
-> ## 2655 AI 服务入口
->
-> **AI 会员自助充值：** [2655ai.com](https://2655ai.com)
->
-> **遥控器中心与远程 Agent 服务：** [ai.2655ai.com](https://ai.2655ai.com)
+## 三套独立程序
 
-## 当前支持
+- **Xiaomi Remote Bridge**：小米蓝牙遥控器 2 Pro / RC003 的按键映射、长按连续动作和 ATVV 蓝牙语音桥接。
+- **T1 Remote Bridge**：T1 谷歌遥控器的原生空中飞鼠、语音键、翻页和自定义按键。
+- **V60 Pen Bridge**：汉王 V60 / PV60 的原生空中飞鼠、HID 麦克风会话和三个笔键映射。
 
-- 小米蓝牙遥控器 2 Pro：ATVV 麦克风、VB-CABLE、快捷键与按键映射。
-- T1 谷歌遥控器：设备原生空中飞鼠、语音键、翻页与可配置按键操作。
-- 汉王 V60 / PV60：设备原生空中飞鼠、纯 HID 麦克风会话与三个笔键映射。
+支持 64 位 Windows 10 1809 及以上版本。T1 和 V60 使用设备接收器自带的麦克风；小米遥控器的蓝牙语音链路需要 VB-CABLE。
 
-T1 与汉王 V60 / PV60 的空中飞鼠属于设备原生能力，可直接控制 Windows 光标；遥控器中心保留这项能力，并在此基础上叠加语音输入与快捷操作。
+## 下载
 
-仅支持 64 位 Windows 10 1809 及以上版本。语音链路需要用户自行准备合规的虚拟音频设备；本仓库不分发第三方驱动、会员、硬件或账号。
+普通用户从 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 选择自己的设备，只安装其中一个包：
 
-## 下载与运行
+- `XiaomiRemoteBridgeSetup-1.0.0.exe`
+- `T1RemoteBridgeSetup-1.0.0.exe`
+- `V60PenBridgeSetup-1.0.0.exe`
 
-普通用户建议从 [ai.2655ai.com](https://ai.2655ai.com) 获取已经打包的稳定版。下载和使用遥控器中心不需要付款或软件授权。
+三套程序有各自的配置目录、进程入口、端口和卸载项，不要求安装统一中心。
 
-开发者可以从源码启动：
+## 仓库结构
+
+```text
+source/standalone/          三套独立入口
+source/bridges/xiaomi/      小米桥接
+source/bridges/t1/          T1 桥接
+source/bridges/hanvon/      V60 / PV60 桥接
+source/bridges/audio/       小米虚拟音频路由
+delivery/standalone/setup/  三套 Inno Setup 安装器
+scripts/                    第三方资源获取和公开边界检查
+tests/                      自动化测试
+```
+
+`source/remote_bridge_hub.py` 是可选的统一中心入口；三套 Release 安装包不依赖它。
+
+## 从源码运行
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python .\source\remote_bridge_hub.py
+
+python .\source\standalone\xiaomi_main.py
+python .\source\standalone\t1_main.py
+python .\source\standalone\v60_main.py
 ```
 
-首次使用小米遥控器时，在遥控器中心打开“小米蓝牙遥控器 2 Pro”设置，填写本机已经配对设备的蓝牙地址（格式如 `AA:BB:CC:DD:EE:FF`）。保存后程序会启用对应桥接；仓库不内置任何用户设备地址。
+首次使用前，先在 Windows 中配对或插入对应设备。小米桥接会自动发现已配对的 2 Pro，也可在设置里填写蓝牙地址，例如 `AA:BB:CC:DD:EE:FF`。仓库不内置任何用户设备地址。
 
-## 从源码构建
+## 构建三套安装包
+
+先安装 Python 依赖和 Inno Setup 6，然后运行：
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m PyInstaller --noconfirm --clean .\source\RemoteBridgeHub.spec
+.\delivery\build-standalone-packages.ps1 -Version 1.0.0 -AllowUnsignedCandidate
 ```
 
-构建产物位于 `dist\RemoteBridgeHub\`。`scripts\install.ps1` 和 `scripts\uninstall.ps1` 是正式发行包使用的安装脚本，不应直接在源码目录中运行。
+构建脚本会从官方地址获取 Frida Gadget 和 VB-CABLE，并在使用前校验固定 SHA-256。它还会检查源码边界、运行全部测试、逐包检查归档内容，再生成三个安装器。自定义工具位置可使用 `-PythonExecutable` 和 `-InnoCompilerPath`。
 
-## 小米遥控器照片资源
+商品照片因缺少清晰的再分发授权，不进入仓库或官方构建。照片缺失只会让小米按键页显示资源提示，不影响桥接功能。
 
-开源仓库不分发来源授权不够清晰的商品照片。缺少照片时程序仍可启动，但小米可视化按键页会显示资源缺失提示。详细说明见 `source/bridges/xiaomi/assets/README.md`。
+## 第三方组件
 
-## 仓库边界
+小米包使用 Frida Gadget 读取 Windows 普通输入链路拿不到的 RC003 返回键 HID 报告；这不是授权或防破译组件。小米安装器还包含 VB-Audio 官方的 VB-CABLE 驱动包，并保留其 Donationware 来源说明。详情、版本、来源和校验值见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-本仓库只包含桌面端桥接程序和必要测试，不包含：
+## 公开边界
 
-- 2655 AI 的服务器、支付、XorPay 或部署配置。
-- 历史收费授权模块和设备绑定逻辑。
-- 内部抓包、驱动接管、生产构建目录与客户数据。
-- 第三方软件、会员、API 额度和虚拟音频驱动。
+公开仓库只包含硬件桥接、安装器源码、测试和文档，不包含收费授权、设备绑定、防破译构建、客户数据、云端服务或付款系统代码。提交前运行：
+
+```powershell
+.\scripts\check-public-boundary.ps1
+```
+
+该检查也会阻止真实设备地址、个人绝对路径、凭据和第三方二进制被提交。
 
 ## 参与贡献
 
-提交问题时请说明 Windows 版本、遥控器型号、复现步骤和脱敏后的日志。贡献代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+贡献代码前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 开源协议
 
-代码使用 [GPL-3.0](LICENSE) 发布。修改并分发本项目时，需要同时提供对应源码。`2655 AI` 名称、Logo 和品牌资产不包含在代码授权中。
-
----
-
-> 由 **2655 AI** 持续维护：AI 会员自助充值访问 [2655ai.com](https://2655ai.com)；遥控器中心与远程 Agent 服务访问 [ai.2655ai.com](https://ai.2655ai.com)。
+项目代码使用 [GPL-3.0](LICENSE) 发布。第三方组件继续适用各自协议；`2655 AI` 名称、Logo 和品牌资产不包含在 GPL 授权中。

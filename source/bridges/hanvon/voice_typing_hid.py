@@ -49,6 +49,7 @@ DEFAULT_CONFIG = {
     "refresh_mic_before_pen_hotkey": True,
     "keyboard_hotkey_mic_refresh": True,
     "keyboard_hotkey_vk": "0xA5",
+    "keyboard_hotkey_vks": ["0xA5"],
     "keyboard_hotkey_poll_ms": 25,
     "keyboard_hotkey_debounce_ms": 500,
     # 抓码确认(2026-06-23)：笔按键全部来自 iface=5(usage_page 0xff00)，
@@ -136,6 +137,17 @@ def do_right_alt():
     _send((_scan(0x38, extended=True), _scan(0x38, up=True, extended=True)))
 
 
+def do_win_h():
+    _send(
+        (
+            _scan(0x5B, extended=True),
+            _scan(0x23),
+            _scan(0x23, up=True),
+            _scan(0x5B, up=True, extended=True),
+        )
+    )
+
+
 def do_enter():
     _send((_scan(0x1C), _scan(0x1C, up=True)))
 
@@ -152,6 +164,7 @@ def do_tail_backspace():
 
 ACTIONS = {
     "right_alt": do_right_alt,
+    "win_h": do_win_h,
     "tail_backspace": do_tail_backspace,
     "click_enter": lambda: (do_left_click(), time.sleep(0.08), do_enter()),
 }

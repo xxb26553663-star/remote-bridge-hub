@@ -386,7 +386,11 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--address", required=True)
+    parser.add_argument(
+        "--address",
+        required=True,
+        help="已在 Windows 中配对的小米遥控器蓝牙地址，例如 AA:BB:CC:DD:EE:FF",
+    )
     parser.add_argument("--duration", type=float, default=45.0)
     parser.add_argument("--gain-db", type=float, default=10.0)
     parser.add_argument("--auto-open", action="store_true")

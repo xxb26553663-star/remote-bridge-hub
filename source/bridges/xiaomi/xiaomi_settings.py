@@ -21,14 +21,17 @@ from .xiaomi_config import (
     BUTTONS,
     CONFIG_PATH,
     DEFAULT_BUTTON_BINDINGS,
+    DEFAULT_VOICE_HOTKEY,
     KEYS_CONFIG_PATH,
     MAPPING_SCHEMA_VERSION,
-    bluetooth_device_token,
+    apply_remote_identity,
+    hotkey_tokens,
     load_config,
     load_keys_config,
-    normalize_bluetooth_address,
+    resolve_hotkey_virtual_keys,
     save_config,
     save_keys_config,
+    voice_hotkey_from_configs,
 )
 
 
@@ -569,12 +572,26 @@ class XiaomiSettingsWindow:
         self.root = root
         self.hub_port = hub_port
         self.config = load_config()
-        self.keys_config = load_keys_config(
-            address=str(self.config.get("address", ""))
-        )
+        self.keys_config = load_keys_config()
         self.working_bindings = copy.deepcopy(
             self.keys_config.get("button_bindings", {})
         )
+        if self.config.get("voice_shortcut_enabled", True) or self.working_bindings.get("mic"):
+            try:
+                voice_keys = voice_hotkey_from_configs(self.config, self.keys_config)
+            except ValueError:
+                voice_keys = list(DEFAULT_VOICE_HOTKEY)
+            current_mic = first_action(self.working_bindings.get("mic"))
+            current_keys = (
+                hotkey_tokens(current_mic.get("keys", []))
+                if current_mic and current_mic.get("type") == "hotkey"
+                else []
+            )
+            if current_keys != voice_keys:
+                self.working_bindings["mic"] = [
+                    {"type": "hotkey", "keys": voice_keys, "capture": {"source": "migration"}}
+                ]
+            self.config["voice_hotkey"] = "+".join(voice_keys)
         self.selected_id = "power"
         self.capture_button_id = "power"
         self.remote_photo = None
@@ -588,7 +605,7 @@ class XiaomiSettingsWindow:
         self.photo_hint_var = tk.StringVar(value="点击照片中的任意按键")
         self.manual_var = tk.StringVar()
         self.save_status_var = tk.StringVar(value="所有修改会先保留在此窗口，保存后才应用")
-        self.address = tk.StringVar(value=str(self.config.get("address", "")))
+        self.voice_help_var = tk.StringVar()
         self.voice_enabled = tk.BooleanVar(
             value=bool(self.config.get("voice_shortcut_enabled", True))
         )
@@ -856,26 +873,6 @@ class XiaomiSettingsWindow:
             style="Quiet.TButton",
         ).pack(side="left", padx=(8, 0))
 
-        device_row = tk.Frame(right_card, bg=CARD)
-        device_row.pack(fill="x", pady=(15, 0))
-        tk.Label(
-            device_row,
-            text="蓝牙地址",
-            bg=CARD,
-            fg=MUTED,
-            font=("Microsoft YaHei UI", 8),
-        ).pack(side="left")
-        ttk.Entry(device_row, textvariable=self.address, width=22).pack(
-            side="left", padx=(8, 0)
-        )
-        tk.Label(
-            device_row,
-            text="填写本机已配对遥控器的地址，例如 AA:BB:CC:DD:EE:FF",
-            bg=CARD,
-            fg=MUTED,
-            font=("Microsoft YaHei UI", 8),
-        ).pack(side="left", padx=(8, 0))
-
         tk.Frame(right_card, bg="#e5e5ea", height=1).pack(fill="x", pady=(18, 14))
         tk.Label(
             right_card,
@@ -892,28 +889,25 @@ class XiaomiSettingsWindow:
             variable=self.voice_enabled,
             style="Apple.TCheckbutton",
         ).pack(side="left")
-        ttk.Combobox(
+        self.voice_mode_combo = ttk.Combobox(
             voice_row,
             textvariable=self.voice_trigger_mode,
             values=("开关型", "按住型"),
             state="readonly",
             width=8,
-        ).pack(side="left", padx=(12, 0))
+        )
+        self.voice_mode_combo.pack(side="left", padx=(12, 0))
+        self.voice_mode_combo.bind("<<ComboboxSelected>>", self._voice_mode_changed)
         tk.Label(
             voice_row,
-            text="开关型（Toggle）：按一次开始；按住型（Hold）：按住开始",
+            text="触发方式控制输入法快捷键；遥控器本身要按住才会传声音",
             bg=CARD,
             fg=MUTED,
             font=("Microsoft YaHei UI", 8),
         ).pack(side="left", padx=(6, 0))
-        tk.Label(
+        self.voice_help_label = tk.Label(
             right_card,
-            text=(
-                "小米语音使用说明（Xiaomi Voice）\n"
-                "1. 先短按一次麦克风键，唤醒语音输入\n"
-                "2. 再按住麦克风键开始输入，松开后结束\n"
-                "3. 单次录音最长约 60 秒；内容较长时，可以分多次录入"
-            ),
+            textvariable=self.voice_help_var,
             bg=SOFT_GRAY,
             fg=TEXT,
             font=("Microsoft YaHei UI", 9),
@@ -921,7 +915,8 @@ class XiaomiSettingsWindow:
             anchor="w",
             padx=12,
             pady=9,
-        ).pack(fill="x", pady=(10, 0))
+        )
+        self.voice_help_label.pack(fill="x", pady=(10, 0))
         tk.Label(
             voice_row,
             text="增益 dB",
@@ -1073,7 +1068,7 @@ class XiaomiSettingsWindow:
             return
         if self.capture.active and not self.capture.captured:
             self.capture.cancel()
-            self.capture_button.configure(text="按真实键盘录入")
+            self.capture_button.configure(text=self._capture_button_text(button_id))
         self.selected_id = button_id
         actions = self.working_bindings.get(button_id, [])
         action = first_action(actions)
@@ -1088,13 +1083,49 @@ class XiaomiSettingsWindow:
             if action and action.get("type") == "hotkey"
             else ""
         )
-        self.capture_status_var.set(f"已选择 {label}，可以开始录入")
+        if button_id == "mic":
+            self.capture_status_var.set(
+                "已选择 2 Pro 语音键；可录入任意有效 Windows 单键或组合键"
+            )
+        else:
+            self.capture_status_var.set(f"已选择 {label}，可以开始录入")
+        self.capture_button.configure(text=self._capture_button_text(button_id))
+        self._update_voice_help()
         self._draw_hotspot_overlay()
+
+    @staticmethod
+    def _capture_button_text(button_id: str) -> str:
+        return "录入 2 Pro 语音快捷键" if button_id == "mic" else "按真实键盘录入"
+
+    def _voice_mode_changed(self, _event=None) -> None:
+        self.save_status_var.set("有未保存的语音触发方式修改")
+        self._update_voice_help()
+
+    def _update_voice_help(self) -> None:
+        action = first_action(self.working_bindings.get("mic"))
+        keys = (
+            hotkey_tokens(action.get("keys", []))
+            if action and action.get("type") == "hotkey"
+            else []
+        )
+        shortcut = format_keys(keys) or "未设置"
+        if self.voice_trigger_mode.get() == "按住型":
+            behavior = "按住型：按下语音键时持续按住快捷键，松开时释放，适合按住说话类输入法。"
+        else:
+            behavior = "开关型：收到语音开始和结束事件时各点按一次快捷键，适合点击开关式输入法。"
+        self.voice_help_var.set(
+            "小米 2 Pro 语音键可自定义\n"
+            f"当前语音快捷键：{shortcut}\n"
+            "设置：点左侧麦克风键 → 点“录入 2 Pro 语音快捷键” → 在键盘按目标组合 → 保存并应用。\n"
+            f"{behavior}\n"
+            "实机说话：先短按一次唤醒，再按住语音键 2 秒以上边按边说，说完松开；只点一下不会传出完整语音。\n"
+            "默认值为右 Alt。修改只影响语音键，不会改动方向、音量等其他按键；单次录音最长约 60 秒。"
+        )
 
     def toggle_capture(self) -> None:
         if self.capture.active:
             self.capture.cancel()
-            self.capture_button.configure(text="按真实键盘录入")
+            self.capture_button.configure(text=self._capture_button_text(self.selected_id))
             self.capture_status_var.set("已取消录入")
             return
         self.capture_button_id = self.selected_id
@@ -1107,6 +1138,12 @@ class XiaomiSettingsWindow:
         if not tokens:
             self._capture_failed("没有识别到有效按键")
             return
+        try:
+            if self.capture_button_id == "mic":
+                resolve_hotkey_virtual_keys(tokens)
+        except ValueError as exc:
+            self._capture_failed(str(exc))
+            return
         action = {
             "type": "hotkey",
             "keys": tokens,
@@ -1115,7 +1152,7 @@ class XiaomiSettingsWindow:
         self.working_bindings[self.capture_button_id] = [action]
         if self.capture_button_id == "mic":
             self.voice_enabled.set(True)
-        self.capture_button.configure(text="按真实键盘录入")
+        self.capture_button.configure(text=self._capture_button_text(self.capture_button_id))
         self.selected_id = self.capture_button_id
         self.save_status_var.set("有未保存的按键修改")
         self.select_button(self.capture_button_id)
@@ -1123,7 +1160,7 @@ class XiaomiSettingsWindow:
 
     def _capture_failed(self, error: str) -> None:
         self.capture.cancel()
-        self.capture_button.configure(text="按真实键盘录入")
+        self.capture_button.configure(text=self._capture_button_text(self.selected_id))
         self.capture_status_var.set("录入失败，可以重试")
         messagebox.showerror(APP_NAME, error)
 
@@ -1131,6 +1168,12 @@ class XiaomiSettingsWindow:
         keys = split_hotkey(self.manual_var.get())
         if not keys:
             messagebox.showerror(APP_NAME, "请输入一个按键或快捷键")
+            return
+        try:
+            if self.selected_id == "mic":
+                resolve_hotkey_virtual_keys(keys)
+        except ValueError as exc:
+            messagebox.showerror(APP_NAME, f"语音快捷键无效：{exc}")
             return
         self.working_bindings[self.selected_id] = [
             {
@@ -1165,13 +1208,12 @@ class XiaomiSettingsWindow:
             return
         self.working_bindings = copy.deepcopy(DEFAULT_BUTTON_BINDINGS)
         self.voice_enabled.set(True)
-        self.voice_trigger_mode.set("按住型")
+        self.voice_trigger_mode.set("开关型")
         self.save_status_var.set("已恢复默认，尚未保存")
         self.select_button(self.selected_id)
 
     def save(self) -> None:
         try:
-            address = normalize_bluetooth_address(self.address.get())
             gain = float(self.gain_db.get())
             if not -12.0 <= gain <= 30.0:
                 raise ValueError("麦克风增益应在 -12 到 30 dB 之间")
@@ -1183,6 +1225,10 @@ class XiaomiSettingsWindow:
                 else []
             )
             voice_enabled = bool(self.voice_enabled.get()) and bool(mic_keys)
+            if self.voice_enabled.get() and not mic_keys:
+                raise ValueError("已经启用语音快捷键，请先给 2 Pro 麦克风键录入一个快捷键")
+            if mic_keys:
+                resolve_hotkey_virtual_keys(mic_keys)
             voice_mode = {
                 "开关型": "toggle",
                 "按住型": "hold",
@@ -1191,29 +1237,40 @@ class XiaomiSettingsWindow:
                 raise ValueError("请选择开关型或按住型语音触发方式")
 
             self.config["version"] = APP_VERSION
-            self.config["address"] = address
             self.config["gain_db"] = gain
             self.config["voice_shortcut_enabled"] = voice_enabled
             self.config["voice_trigger_mode"] = voice_mode
-            if mic_keys:
-                self.config["voice_hotkey"] = "+".join(mic_keys)
+            self.config["voice_hotkey"] = "+".join(mic_keys)
             self.config["raw_mapping_enabled"] = True
 
             self.keys_config["mapping_schema_version"] = MAPPING_SCHEMA_VERSION
             self.keys_config["button_bindings"] = copy.deepcopy(
                 self.working_bindings
             )
-            self.keys_config["device_match"] = [bluetooth_device_token(address)]
-            self.keys_config["allow_all_devices_for_actions"] = False
+            address = str(self.config.get("address", "")).strip()
+            if address:
+                apply_remote_identity(self.config, self.keys_config, address)
+            else:
+                self.keys_config["device_match"] = []
+                self.keys_config["allow_all_devices_for_actions"] = False
             self.keys_config["listen_keyboard"] = True
             self.keys_config["listen_mouse"] = False
 
             save_config(self.config, CONFIG_PATH)
             save_keys_config(self.keys_config, KEYS_CONFIG_PATH)
             send_hub_restart(self.hub_port)
-            self.save_status_var.set("已保存，并已重启小米蓝牙遥控器 2 Pro 桥接")
+            self.save_status_var.set(
+                f"已保存 2 Pro：语音键 {format_keys(mic_keys) or '已关闭'} · {self.voice_trigger_mode.get()}"
+            )
             self.select_button(self.selected_id)
-            messagebox.showinfo(APP_NAME, "设置已保存并应用。")
+            messagebox.showinfo(
+                APP_NAME,
+                "设置已保存并应用。\n\n"
+                f"2 Pro 语音键：{format_keys(mic_keys) or '已关闭'}\n"
+                f"触发方式：{self.voice_trigger_mode.get()}\n\n"
+                "使用时先短按一次唤醒，再按住语音键 2 秒以上边按边说，说完松开。\n"
+                "如果目标输入法没有响应，请确认它的快捷键与这里完全一致，并检查是否选对开关型/按住型。",
+            )
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"保存失败：{exc}")
 
