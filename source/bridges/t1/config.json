@@ -1,0 +1,106 @@
+{
+  "profile_name": "iPazzPort ready mapping",
+  "device_match": [
+    "VID_1915&PID_1025"
+  ],
+  "allow_all_devices_for_actions": false,
+  "listen_keyboard": false,
+  "listen_mouse": false,
+  "listen_consumer": true,
+  "voice_shortcut_enabled": true,
+  "voice_hotkey": [
+    "rightalt"
+  ],
+  "voice_trigger_mode": "toggle",
+  "dedupe_hid_reports": true,
+  "learn_log": "logs/learn_events.jsonl",
+  "action_log": "logs/action_events.jsonl",
+  "handle_key_up": false,
+  "handle_mouse_move": false,
+  "button_aliases": {
+    "voice": [
+      "hid:02-CF-00"
+    ],
+    "delete": [
+      "hid:02-24-02",
+      "kbd:VK_A6:SC_000:E0:down"
+    ],
+    "home": [
+      "hid:02-23-02",
+      "kbd:VK_AC:SC_000:E0:down"
+    ],
+    "mute": [
+      "hid:02-E2-00",
+      "kbd:VK_AD:SC_000:E0:down"
+    ],
+    "ok": [
+      "kbd:VK_0D:SC_01C:N:down"
+    ],
+    "up": [
+      "kbd:VK_26:SC_048:E0:down",
+      "kbd:VK_26:SC_048:N:down"
+    ],
+    "down": [
+      "kbd:VK_28:SC_050:E0:down",
+      "kbd:VK_28:SC_050:N:down"
+    ],
+    "left": [
+      "kbd:VK_25:SC_04B:E0:down",
+      "kbd:VK_25:SC_04B:N:down"
+    ],
+    "right": [
+      "kbd:VK_27:SC_04D:E0:down",
+      "kbd:VK_27:SC_04D:N:down"
+    ],
+    "menu": [
+      "kbd:VK_5D:SC_05D:E0:down"
+    ],
+    "volume_up": [
+      "hid:02-E9-00",
+      "kbd:VK_AF:SC_000:E0:down"
+    ],
+    "volume_down": [
+      "hid:02-EA-00",
+      "kbd:VK_AE:SC_000:E0:down"
+    ],
+    "power": [],
+    "mouse": []
+  },
+  "button_bindings": {
+    "delete": [
+      {
+        "type": "key",
+        "key": "backspace",
+        "cooldown_ms": 120
+      },
+      {
+        "type": "log",
+        "message": "delete -> Backspace"
+      }
+    ],
+    "voice": [
+      {
+        "type": "hotkey_down",
+        "keys": [
+          "rightalt"
+        ],
+        "state_id": "voice_input_shortcut",
+        "audio_source": "Mic Device",
+        "audio_tail_ms": 120,
+        "audio_release_mode": "second_press",
+        "audio_release_min_hold_ms": 1500,
+        "audio_release_silence_ms": 3000,
+        "audio_signal_start_timeout_ms": 8000,
+        "audio_max_hold_ms": 300000,
+        "audio_trigger_mode": "toggle_hotkey",
+        "second_press_stops": true
+      },
+      {
+        "type": "log",
+        "message": "voice button -> configured voice shortcut",
+        "cooldown_ms": 3000
+      }
+    ]
+  },
+  "bindings": {}
+}
