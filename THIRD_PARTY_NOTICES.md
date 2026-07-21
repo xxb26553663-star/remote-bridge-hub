@@ -27,6 +27,8 @@ VB-CABLE 只进入小米安装包，T1 和 V60 安装包不会携带虚拟音频
 
 运行和构建依赖包括 hidapi、NumPy、python-sounddevice、Pillow、psutil、pystray、WinRT Python projections 与 PyInstaller。准确版本见 `requirements.txt` 和 `requirements-dev.txt`；再分发时应保留这些软件各自要求的许可证与通知。
 
-## 未分发的商品照片
+## RC003 产品图片
 
-开发阶段使用过的小米遥控器商品照片，但其再分发授权不够清晰，因此公开仓库、自动构建和官方 Release 都不包含该照片。
+小米设置页随包分发 `source/bridges/xiaomi/assets/xiaomi-bluetooth-remote-2-pro-front.png`。该图片按当前维护者于 2026 年 7 月 21 日的明确指示，从本机 `open-voice-bridge/Resources/RC003-remote-photo.png` 引入，用于 RC003 图形化按键映射。图片保持原始 508×1030 比例，热点坐标按该图片标定。
+
+图片和所示产品相关的版权、商标及其他权利仍归各自权利人；本项目 GPL-3.0 代码许可证不额外授予这些权利。再次分发、替换图片或将其用于本项目之外前，应确认具备相应授权。

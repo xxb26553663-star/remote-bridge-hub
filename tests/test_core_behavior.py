@@ -204,6 +204,32 @@ class XiaomiCoreBehaviorTests(unittest.TestCase):
 
 
 class AudioRouterBehaviorTests(unittest.TestCase):
+    def test_output_device_accepts_localized_vb_cable_endpoint(self) -> None:
+        devices = [
+            {
+                "name": "扬声器 (VB-Audio Virtual Cable)",
+                "max_input_channels": 0,
+                "max_output_channels": 2,
+                "hostapi": 0,
+            }
+        ]
+        with (
+            mock.patch.object(
+                audio_router.sd,
+                "query_devices",
+                side_effect=lambda index=None: devices if index is None else devices[index],
+            ),
+            mock.patch.object(
+                audio_router.sd,
+                "query_hostapis",
+                return_value={"name": "MME"},
+            ),
+        ):
+            self.assertEqual(
+                audio_router.find_output_device(audio_router.DEFAULT_OUTPUT_NAME),
+                0,
+            )
+
     def test_missing_vb_cable_returns_known_exit_code_without_traceback(self) -> None:
         error = audio_router.AudioDeviceUnavailable(
             "virtual microphone playback device not found: CABLE Input (VB-Audio Virtual Cable)"

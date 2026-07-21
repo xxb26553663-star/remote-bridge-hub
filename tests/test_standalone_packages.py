@@ -49,6 +49,14 @@ class StandalonePackageTests(unittest.TestCase):
             text = (SOURCE / spec_name).read_text(encoding="utf-8")
             ast.parse(text, filename=spec_name)
 
+    def test_xiaomi_bundle_requires_winrt_foundation(self) -> None:
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        spec = (SOURCE / "XiaomiRemoteBridge.spec").read_text(encoding="utf-8")
+        self.assertIn("winrt-Windows.Foundation==3.2.1", requirements)
+        self.assertIn("winrt-Windows.Foundation.Collections==3.2.1", requirements)
+        self.assertIn('"winrt.windows.foundation"', spec)
+        self.assertIn('"winrt.windows.foundation.collections"', spec)
+
     def test_specs_exclude_licensing_and_protection_modules(self) -> None:
         for spec_name in (
             "XiaomiRemoteBridge.spec",
@@ -81,6 +89,40 @@ class StandalonePackageTests(unittest.TestCase):
             self.assertIn("不包含", text)
             self.assertIn("输入法", text)
             self.assertIn("语音识别", text)
+
+    def test_xiaomi_settings_height_reserves_footer_controls(self) -> None:
+        text = (SOURCE / "bridges" / "xiaomi" / "xiaomi_settings.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('self.root.geometry("1240x960")', text)
+        self.assertIn("self.root.minsize(1235, 940)", text)
+
+    def test_xiaomi_bundle_includes_the_calibrated_remote_photo(self) -> None:
+        photo = SOURCE / "bridges" / "xiaomi" / "assets" / "xiaomi-bluetooth-remote-2-pro-front.png"
+        settings = (SOURCE / "bridges" / "xiaomi" / "xiaomi_settings.py").read_text(
+            encoding="utf-8"
+        )
+        spec = (SOURCE / "XiaomiRemoteBridge.spec").read_text(encoding="utf-8")
+        self.assertTrue(photo.is_file())
+        self.assertIn('"xiaomi-bluetooth-remote-2-pro-front.png"', settings)
+        self.assertIn("REMOTE_CROP = (0, 0, 508, 1030)", settings)
+        self.assertIn('remote_photo = assets / "xiaomi-bluetooth-remote-2-pro-front.png"', spec)
+        self.assertIn('(str(remote_photo), "bridges/xiaomi/assets")', spec)
+
+    def test_xiaomi_footer_reserves_a_dedicated_action_area(self) -> None:
+        text = (SOURCE / "bridges" / "xiaomi" / "xiaomi_settings.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("footer.grid_columnconfigure(0, weight=1)", text)
+        self.assertIn("footer_actions = tk.Frame(footer, bg=BG)", text)
+        self.assertIn('footer_actions.grid(row=0, column=1, sticky="e")', text)
+        self.assertIn("wraplength=620", text)
+
+    def test_installer_stop_script_avoids_constrained_language_method_calls(self) -> None:
+        text = (SETUP / "stop-product.ps1").read_text(encoding="utf-8")
+        self.assertNotIn("[IO.Path]::", text)
+        self.assertNotIn(".StartsWith(", text)
+        self.assertIn('$_.ExecutablePath -like "$root*"', text)
 
     def test_v60_fix_filters_injected_keyboard_edges(self) -> None:
         text = (SOURCE / "bridges" / "physical_hotkey_monitor.py").read_text(
