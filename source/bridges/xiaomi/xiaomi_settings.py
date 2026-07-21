@@ -40,7 +40,7 @@ DEFAULT_HUB_PORT = 28690
 ASSET_PATH = (
     Path(__file__).resolve().parent
     / "assets"
-    / "xiaomi-bluetooth-remote-2-pro-front.jpg"
+    / "xiaomi-bluetooth-remote-2-pro-front.png"
 )
 
 BG = "#f5f5f7"
@@ -92,23 +92,23 @@ KEY_DISPLAY = {
     "media_play_pause": "播放 / 暂停",
 }
 
-# Coordinates are measured on the searched 1250x1038 straight-on photograph.
-REMOTE_CROP = (450, 40, 785, 980)
+# Coordinates are measured against the bundled 508x1030 RC003 front image.
+REMOTE_CROP = (0, 0, 508, 1030)
 REMOTE_PHOTO_HEIGHT = 530
 REMOTE_HOTSPOTS = {
-    "power": (530, 86, 585, 141, "oval"),
-    "mic": (649, 85, 704, 140, "oval"),
-    "up": (580, 162, 650, 225, "oval"),
-    "left": (522, 218, 590, 292, "oval"),
-    "ok": (570, 207, 660, 300, "oval"),
-    "right": (640, 218, 713, 292, "oval"),
-    "down": (580, 285, 650, 349, "oval"),
-    "back": (532, 361, 607, 436, "oval"),
-    "volume_up": (627, 361, 703, 436, "oval"),
-    "home": (532, 448, 607, 523, "oval"),
-    "volume_down": (627, 448, 703, 523, "oval"),
-    "menu": (532, 535, 607, 610, "oval"),
-    "tv": (627, 535, 703, 610, "oval"),
+    "power": (158, 65, 234, 139, "oval"),
+    "mic": (282, 65, 358, 139, "oval"),
+    "up": (209, 151, 301, 218, "oval"),
+    "left": (146, 212, 222, 295, "oval"),
+    "ok": (207, 204, 303, 302, "oval"),
+    "right": (286, 212, 362, 295, "oval"),
+    "down": (209, 293, 301, 360, "oval"),
+    "back": (163, 359, 249, 442, "oval"),
+    "volume_up": (266, 361, 347, 443, "oval"),
+    "home": (163, 452, 249, 535, "oval"),
+    "volume_down": (266, 453, 347, 536, "oval"),
+    "menu": (163, 545, 249, 627, "oval"),
+    "tv": (264, 545, 350, 627, "oval"),
 }
 
 
@@ -627,8 +627,8 @@ class XiaomiSettingsWindow:
 
     def _build(self) -> None:
         self.root.title(f"{APP_NAME} v{APP_VERSION}")
-        self.root.geometry("1240x900")
-        self.root.minsize(1235, 900)
+        self.root.geometry("1240x960")
+        self.root.minsize(1235, 940)
         self.root.configure(bg=BG)
 
         style = ttk.Style(self.root)
@@ -928,31 +928,37 @@ class XiaomiSettingsWindow:
 
         footer = tk.Frame(outer, bg=BG)
         footer.pack(fill="x", pady=(14, 0))
+        footer.grid_columnconfigure(0, weight=1)
         tk.Label(
             footer,
             textvariable=self.save_status_var,
             bg=BG,
             fg=MUTED,
             font=("Microsoft YaHei UI", 8),
-        ).pack(side="left")
+            anchor="w",
+            justify="left",
+            wraplength=620,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 16))
+        footer_actions = tk.Frame(footer, bg=BG)
+        footer_actions.grid(row=0, column=1, sticky="e")
         ttk.Button(
-            footer,
-            text="关闭",
-            command=self.close,
-            style="Quiet.TButton",
-        ).pack(side="right")
-        ttk.Button(
-            footer,
-            text="保存并应用",
-            command=self.save,
-            style="Primary.TButton",
-        ).pack(side="right", padx=(0, 9))
-        ttk.Button(
-            footer,
+            footer_actions,
             text="恢复全部默认",
             command=self.restore_all,
             style="Quiet.TButton",
-        ).pack(side="right", padx=(0, 9))
+        ).pack(side="left")
+        ttk.Button(
+            footer_actions,
+            text="保存并应用",
+            command=self.save,
+            style="Primary.TButton",
+        ).pack(side="left", padx=(9, 0))
+        ttk.Button(
+            footer_actions,
+            text="关闭",
+            command=self.close,
+            style="Quiet.TButton",
+        ).pack(side="left", padx=(9, 0))
 
         self.draw_remote()
 

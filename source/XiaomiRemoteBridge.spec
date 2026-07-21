@@ -7,10 +7,16 @@ from PyInstaller.utils.hooks import collect_all
 source = Path(SPECPATH).resolve()
 assets = source / "bridges" / "xiaomi" / "assets"
 frida_gadget = assets / "frida-gadget-17.15.3-windows-x86_64.dll.xz"
+remote_photo = assets / "xiaomi-bluetooth-remote-2-pro-front.png"
 
 if not frida_gadget.is_file():
     raise SystemExit(
         "Missing verified Frida Gadget asset. Run scripts/fetch-third-party.ps1 first."
+    )
+
+if not remote_photo.is_file():
+    raise SystemExit(
+        "Missing Xiaomi RC003 front image asset."
     )
 
 winrt_datas, winrt_binaries, winrt_hiddenimports = collect_all(
@@ -19,6 +25,7 @@ winrt_datas, winrt_binaries, winrt_hiddenimports = collect_all(
 
 datas = [
     (str(frida_gadget), "bridges/xiaomi/assets"),
+    (str(remote_photo), "bridges/xiaomi/assets"),
     *winrt_datas,
 ]
 
