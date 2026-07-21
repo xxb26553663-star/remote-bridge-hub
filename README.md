@@ -21,7 +21,7 @@
 
 普通用户从 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 选择自己的设备，只安装其中一个包：
 
-- `XiaomiRemoteBridgeSetup-1.0.0.exe`
+- `XiaomiRemoteBridgeSetup-1.0.1-windows-x64.exe`
 - `T1RemoteBridgeSetup-1.0.0.exe`
 - `V60PenBridgeSetup-1.0.0.exe`
 
