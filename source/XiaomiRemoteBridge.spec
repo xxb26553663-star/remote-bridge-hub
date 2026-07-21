@@ -42,6 +42,8 @@ a = Analysis(
         "bridges.raw_input_bridge",
         "numpy",
         "sounddevice",
+        "winrt.windows.foundation",
+        "winrt.windows.foundation.collections",
         "asyncio",
         "signal",
         "struct",

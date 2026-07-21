@@ -49,6 +49,14 @@ class StandalonePackageTests(unittest.TestCase):
             text = (SOURCE / spec_name).read_text(encoding="utf-8")
             ast.parse(text, filename=spec_name)
 
+    def test_xiaomi_bundle_requires_winrt_foundation(self) -> None:
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        spec = (SOURCE / "XiaomiRemoteBridge.spec").read_text(encoding="utf-8")
+        self.assertIn("winrt-Windows.Foundation==3.2.1", requirements)
+        self.assertIn("winrt-Windows.Foundation.Collections==3.2.1", requirements)
+        self.assertIn('"winrt.windows.foundation"', spec)
+        self.assertIn('"winrt.windows.foundation.collections"', spec)
+
     def test_specs_exclude_licensing_and_protection_modules(self) -> None:
         for spec_name in (
             "XiaomiRemoteBridge.spec",
@@ -81,6 +89,12 @@ class StandalonePackageTests(unittest.TestCase):
             self.assertIn("不包含", text)
             self.assertIn("输入法", text)
             self.assertIn("语音识别", text)
+
+    def test_installer_stop_script_avoids_constrained_language_method_calls(self) -> None:
+        text = (SETUP / "stop-product.ps1").read_text(encoding="utf-8")
+        self.assertNotIn("[IO.Path]::", text)
+        self.assertNotIn(".StartsWith(", text)
+        self.assertIn('$_.ExecutablePath -like "$root*"', text)
 
     def test_v60_fix_filters_injected_keyboard_edges(self) -> None:
         text = (SOURCE / "bridges" / "physical_hotkey_monitor.py").read_text(
