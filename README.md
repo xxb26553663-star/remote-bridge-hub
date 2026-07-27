@@ -73,6 +73,15 @@ python -m pip install -r requirements-dev.txt
 
 小米包使用 Frida Gadget 读取 Windows 普通输入链路拿不到的 RC003 返回键 HID 报告；这不是授权或防破译组件。小米安装器还包含 VB-Audio 官方的 VB-CABLE 驱动包，并保留其 Donationware 来源说明。详情、版本、来源和校验值见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
+## 相关社区项目与致谢
+
+下面两套项目与本仓库独立维护，拥有各自的实现、发布节奏和许可边界。问题与下载请优先回到对应上游：
+
+- [nijez/open-voice-bridge](https://github.com/nijez/open-voice-bridge)：面向 macOS、Windows 与更多语音外设的开放桥接框架；当前小米 RC003 的 macOS 版本已实现并真机验收。项目采用 GPL-3.0-only，也在其来源说明中引用了本仓库的 ATVV、HID 与 ADPCM 工作。
+- [mwlt/Voice_VibeCoding](https://github.com/mwlt/Voice_VibeCoding)：mwlt 使用 Rust、Tauri 2 与 Vue 3 实现的独立 Windows 重构，v1.3.6 增加连接修复、冲突处理、状态波形和应用内日志等体验。该仓库当前未附 `LICENSE`，README 明确保留所有权利，因此不能默认按本仓库 GPL 许可复制或再分发；安装包请从作者自己的 Release 获取。
+
+感谢两位维护者把不同平台和技术路线继续往前推进。这里的互相引用用于说明技术脉络，不表示三个仓库合并、互为官方发行版或共同承担支持责任。
+
 ## 公开边界
 
 公开仓库只包含硬件桥接、安装器源码、测试和文档，不包含收费授权、设备绑定、防破译构建、客户数据、云端服务或付款系统代码。提交前运行：
