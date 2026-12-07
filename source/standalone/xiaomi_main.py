@@ -18,7 +18,7 @@ from tkinter import ttk
 
 
 APP_NAME = "小米遥控器桥接"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_ID = "XiaomiRemoteBridge"
 CONTROL_PORT = 31690
 

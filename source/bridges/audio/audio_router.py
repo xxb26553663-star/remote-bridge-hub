@@ -49,9 +49,20 @@ def find_input_device(name: str) -> int:
     return find_device(name, input_device=True)
 
 
+def is_localized_vb_cable_output(name: str) -> bool:
+    """Recognize the standard VB-CABLE playback endpoint after Windows localizes it."""
+    candidate = name.casefold()
+    return (
+        "vb-audio virtual cable" in candidate
+        and "cable output" not in candidate
+        and "cable in 16 ch" not in candidate
+    )
+
+
 def find_device(name: str, input_device: bool) -> int:
     exact: list[int] = []
     partial: list[int] = []
+    localized_vb_cable: list[int] = []
     needle = name.casefold()
     try:
         devices = sd.query_devices()
@@ -68,7 +79,13 @@ def find_device(name: str, input_device: bool) -> int:
             exact.append(index)
         elif needle in candidate.casefold():
             partial.append(index)
-    matches = exact or partial
+        elif (
+            not input_device
+            and name == DEFAULT_OUTPUT_NAME
+            and is_localized_vb_cable_output(candidate)
+        ):
+            localized_vb_cable.append(index)
+    matches = exact or partial or localized_vb_cable
     if not matches:
         kind = "microphone" if input_device else "virtual microphone playback device"
         raise AudioDeviceUnavailable(f"{kind} not found: {name}")

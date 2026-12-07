@@ -21,7 +21,7 @@
 
 普通用户从 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 选择自己的设备，只安装其中一个包：
 
-- `XiaomiRemoteBridgeSetup-1.0.0.exe`
+- `XiaomiRemoteBridgeSetup-1.0.1-windows-x64.exe`
 - `T1RemoteBridgeSetup-1.0.0.exe`
 - `V60PenBridgeSetup-1.0.0.exe`
 
@@ -67,7 +67,7 @@ python -m pip install -r requirements-dev.txt
 
 构建脚本会从官方地址获取 Frida Gadget 和 VB-CABLE，并在使用前校验固定 SHA-256。它还会检查源码边界、运行全部测试、逐包检查归档内容，再生成三个安装器。自定义工具位置可使用 `-PythonExecutable` 和 `-InnoCompilerPath`。
 
-商品照片因缺少清晰的再分发授权，不进入仓库或官方构建。照片缺失只会让小米按键页显示资源提示，不影响桥接功能。
+小米按键页包含经当前维护者确认可随包分发的 RC003 正面图片，并按图片原始像素标定热点。图片和所示产品相关的版权、商标及其他权利仍归各自权利人；详情见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 第三方组件
 
