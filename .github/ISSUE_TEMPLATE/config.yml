@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 下载最新 Windows 安装包（Releases）
+    url: https://github.com/xxb26553663-star/remote-bridge-hub/releases
+    about: 普通用户直接下载对应设备的 Setup 安装包，无需下载源码
+  - name: 安全漏洞私下报告说明
+    url: https://github.com/xxb26553663-star/remote-bridge-hub/blob/main/SECURITY.md
+    about: 涉及安全问题请先阅读安全政策，切勿公开提交敏感细节

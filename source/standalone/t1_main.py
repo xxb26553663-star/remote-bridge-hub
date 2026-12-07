@@ -7,7 +7,7 @@ import os
 import sys
 
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 os.environ.setdefault("REMOTE_BRIDGE_AUDIO_TRANSPORT", "native")
 os.environ.setdefault("REMOTE_BRIDGE_T1_VERSION", APP_VERSION)

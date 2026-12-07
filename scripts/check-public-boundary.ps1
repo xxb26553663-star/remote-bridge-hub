@@ -19,6 +19,9 @@ try {
   $forbiddenBinaryExtensions = @(
     '.exe', '.dll', '.pyd', '.zip', '.xz', '.jpg', '.jpeg', '.png'
   )
+  $allowedBinaryPaths = @(
+    'source/bridges/xiaomi/assets/xiaomi-bluetooth-remote-2-pro-front.png'
+  )
 
   foreach ($file in $files) {
     $normalized = $file.Replace('\', '/')
@@ -28,7 +31,10 @@ try {
         break
       }
     }
-    if ([IO.Path]::GetExtension($normalized).ToLowerInvariant() -in $forbiddenBinaryExtensions) {
+    if (
+      ([IO.Path]::GetExtension($normalized).ToLowerInvariant() -in $forbiddenBinaryExtensions) -and
+      ($normalized -notin $allowedBinaryPaths)
+    ) {
       $errors.Add("binary asset must be fetched or attached to a Release, not committed: $normalized")
     }
   }

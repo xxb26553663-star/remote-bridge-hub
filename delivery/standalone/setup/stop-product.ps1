@@ -1,9 +1,9 @@
 ﻿[CmdletBinding()]
 param([Parameter(Mandatory = $true)][string] $AppPath)
 $ErrorActionPreference = "Stop"
-$root = [IO.Path]::GetFullPath($AppPath).TrimEnd('\') + '\'
+$root = ($AppPath -replace '[\\/]+$', '') + '\'
 Get-CimInstance Win32_Process | Where-Object {
-  $_.ExecutablePath -and ([IO.Path]::GetFullPath($_.ExecutablePath)).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+  $_.ExecutablePath -and $_.ExecutablePath -like "$root*"
 } | ForEach-Object {
   Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 }

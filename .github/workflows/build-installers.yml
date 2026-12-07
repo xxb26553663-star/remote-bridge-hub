@@ -1,0 +1,45 @@
+name: Build standalone installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (must match APP_VERSION in source/standalone/*_main.py)"
+        required: true
+        default: "1.0.1"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Build three standalone installers
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ inputs.version }}
+        run: |
+          .\delivery\build-standalone-packages.ps1 -Version $env:BUILD_VERSION -AllowUnsignedCandidate
+          Push-Location .\delivery\out\standalone
+          Get-ChildItem -File -Filter "*.exe" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding UTF8
+          Pop-Location
+      - name: Upload candidate installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-installers-${{ inputs.version }}
+          path: |
+            delivery/out/standalone/*.exe
+            delivery/out/standalone/SHA256SUMS.txt
+          if-no-files-found: error
