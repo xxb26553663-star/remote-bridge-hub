@@ -4,13 +4,14 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-    open-pull-requests-limit: 2
+    # Keep repository PR list clean from routine version-bump spam; security updates remain active.
+    open-pull-requests-limit: 0
 
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "monthly"
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     ignore:
       # Windows-only WinRT projections do not publish Linux distributions and fail Dependabot's Ubuntu resolver.
       - dependency-name: "winrt-*"
