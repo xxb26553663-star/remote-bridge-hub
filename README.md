@@ -1,8 +1,8 @@
 # 遥控器中心 Remote Bridge Hub
 
-[![Latest Release](https://img.shields.io/github/v/release/xxb26553663-star/remote-bridge-hub?label=%E6%9C%80%E6%96%B0%E5%8F%91%E8%A1%8C%E7%89%88&color=2f80ed)](https://github.com/xxb26553663-star/remote-bridge-hub/releases)
-[![Windows Checks](https://github.com/xxb26553663-star/remote-bridge-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xxb26553663-star/remote-bridge-hub/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)](https://github.com/xxb26553663-star/remote-bridge-hub/releases)
+[![Latest Release](https://img.shields.io/github/v/release/2655ai/remote-bridge-hub?label=%E6%9C%80%E6%96%B0%E5%8F%91%E8%A1%8C%E7%89%88&color=2f80ed)](https://github.com/2655ai/remote-bridge-hub/releases)
+[![Windows Checks](https://github.com/2655ai/remote-bridge-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/2655ai/remote-bridge-hub/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)](https://github.com/2655ai/remote-bridge-hub/releases)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 > [!IMPORTANT]
@@ -24,7 +24,7 @@
 
 ## 下载安装（普通用户）
 
-前往 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 页面，按手头设备选择**对应的一套安装包**下载即可（无需安装 Python，也无需同时装三套）：
+前往 [GitHub Releases](https://github.com/2655ai/remote-bridge-hub/releases) 页面，按手头设备选择**对应的一套安装包**下载即可（无需安装 Python，也无需同时装三套）：
 
 | 适用硬件 | 对应安装包文件名 | 语音链路说明 |
 | :--- | :--- | :--- |
