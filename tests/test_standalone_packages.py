@@ -15,6 +15,23 @@ class StandalonePackageTests(unittest.TestCase):
         for name in ("xiaomi_main.py", "t1_main.py", "v60_main.py"):
             self.assertTrue((SOURCE / "standalone" / name).is_file(), name)
 
+    def test_standalone_entries_share_synchronized_version(self) -> None:
+        versions: dict[str, str] = {}
+        for name in ("xiaomi_main.py", "t1_main.py", "v60_main.py"):
+            tree = ast.parse((SOURCE / "standalone" / name).read_text(encoding="utf-8"), filename=name)
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == "APP_VERSION"
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)
+                ):
+                    versions[name] = node.value.value
+        self.assertEqual(len(versions), 3, versions)
+        self.assertEqual(len(set(versions.values())), 1, versions)
+
     def test_t1_and_v60_enable_native_audio(self) -> None:
         for name in ("t1_main.py", "v60_main.py"):
             text = (SOURCE / "standalone" / name).read_text(encoding="utf-8")

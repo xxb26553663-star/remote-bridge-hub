@@ -1,5 +1,10 @@
 # 遥控器中心 Remote Bridge Hub
 
+[![Latest Release](https://img.shields.io/github/v/release/xxb26553663-star/remote-bridge-hub?label=%E6%9C%80%E6%96%B0%E5%8F%91%E8%A1%8C%E7%89%88&color=2f80ed)](https://github.com/xxb26553663-star/remote-bridge-hub/releases)
+[![Windows Checks](https://github.com/xxb26553663-star/remote-bridge-hub/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xxb26553663-star/remote-bridge-hub/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)](https://github.com/xxb26553663-star/remote-bridge-hub/releases)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
 > [!IMPORTANT]
 > ### 2655智充 · AI 会员自助充值中心
 >
@@ -17,27 +22,30 @@
 
 支持 64 位 Windows 10 1809 及以上版本。T1 和 V60 使用设备接收器自带的麦克风；小米遥控器的蓝牙语音链路需要 VB-CABLE。
 
-## 下载
+## 下载安装（普通用户）
 
-普通用户从 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 选择自己的设备，只安装其中一个包：
+前往 [GitHub Releases](https://github.com/xxb26553663-star/remote-bridge-hub/releases) 页面，按手头设备选择**对应的一套安装包**下载即可（无需安装 Python，也无需同时装三套）：
 
-- `XiaomiRemoteBridgeSetup-1.0.1-windows-x64.exe`
-- `T1RemoteBridgeSetup-1.0.0.exe`
-- `V60PenBridgeSetup-1.0.0.exe`
+| 适用硬件 | 对应安装包文件名 | 语音链路说明 |
+| :--- | :--- | :--- |
+| 小米蓝牙遥控器 2 Pro（RC003） | `XiaomiRemoteBridgeSetup-<版本号>.exe` | 安装包自带官方 VB-CABLE 驱动并自动配置 |
+| T1 / iPazzPort 谷歌语音遥控器 | `T1RemoteBridgeSetup-<版本号>.exe` | 使用接收器自带麦克风，无需虚拟声卡 |
+| 汉王 V60 / PV60 语音笔 | `V60PenBridgeSetup-<版本号>.exe` | 使用接收器自带麦克风，无需虚拟声卡 |
 
 三套程序有各自的配置目录、进程入口、端口和卸载项，不要求安装统一中心。
 
 ## 仓库结构
 
 ```text
-source/standalone/          三套独立入口
-source/bridges/xiaomi/      小米桥接
-source/bridges/t1/          T1 桥接
-source/bridges/hanvon/      V60 / PV60 桥接
+source/standalone/          三套独立程序入口
+source/bridges/xiaomi/      小米蓝牙遥控器桥接与设置界面
+source/bridges/t1/          T1 遥控器桥接
+source/bridges/hanvon/      汉王 V60 / PV60 语音笔桥接
 source/bridges/audio/       小米虚拟音频路由
-delivery/standalone/setup/  三套 Inno Setup 安装器
+delivery/standalone/setup/  三套 Inno Setup 安装器脚本
 scripts/                    第三方资源获取和公开边界检查
-tests/                      自动化测试
+tests/                      自动化测试套件
+AGENTS.md                   AI 协作开发与仓库边界说明
 ```
 
 `source/remote_bridge_hub.py` 是可选的统一中心入口；三套 Release 安装包不依赖它。
@@ -62,7 +70,7 @@ python .\source\standalone\v60_main.py
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-.\delivery\build-standalone-packages.ps1 -Version 1.0.0 -AllowUnsignedCandidate
+.\delivery\build-standalone-packages.ps1 -Version 1.0.1 -AllowUnsignedCandidate
 ```
 
 构建脚本会从官方地址获取 Frida Gadget 和 VB-CABLE，并在使用前校验固定 SHA-256。它还会检查源码边界、运行全部测试、逐包检查归档内容，再生成三个安装器。自定义工具位置可使用 `-PythonExecutable` 和 `-InnoCompilerPath`。

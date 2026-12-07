@@ -1,0 +1,35 @@
+name: 问题反馈（Bug Report）
+description: 反馈小米遥控器、T1 遥控器或汉王 V60 语音笔桥接程序的使用问题
+title: "[反馈] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！为保护你的个人隐私，**请勿在内容中粘贴真实的蓝牙 MAC 地址（可用 `AA:BB:CC:DD:EE:FF` 代替）、账号或密钥信息**。
+  - type: dropdown
+    id: product
+    attributes:
+      label: 使用的是哪一款独立程序？
+      options:
+        - Xiaomi Remote Bridge（小米蓝牙遥控器 2 Pro / RC003）
+        - T1 Remote Bridge（T1 / iPazzPort 遥控器）
+        - V60 Pen Bridge（汉王 V60 / PV60 语音笔）
+        - 源码统一中心（remote_bridge_hub.py）
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 程序版本与 Windows 版本
+      description: 例如：v1.0.0，Windows 11 23H2 64位
+      placeholder: "v1.0.0 / Windows 11 64位"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 遇到了什么问题？
+      description: 请简要说明操作步骤、实际表现以及提示信息
+    validations:
+      required: true
